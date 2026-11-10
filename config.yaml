@@ -1,4 +1,4 @@
-scenario: baseline # baseline | overwrite_same | cross_method | copy_attack
+scenario: cross_method
 n_images: 200
 image_dir: /root/data/coco/val2017
 seed: 0
