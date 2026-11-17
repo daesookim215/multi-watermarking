@@ -1,13 +1,20 @@
-scenario: baseline # baseline | overwrite_same | cross_method | copy_attack
-n_images: 200
+scenario: fair # fair | baseline | overwrite_same | cross_method | copy_attack
+n_images: 532 # First 32 calibrate; remaining 500 evaluate in fair.
 image_dir: /root/data/coco/val2017
 seed: 0
 trustmark:
   model_variant: Q
   encoding: BCH_5
-  strength: 1.0 # Upstream default; this experiment fixes it at 1.0.
+  strength: 1.0 # Legacy/default point; fair calibrates a separate scalar.
 videoseal:
   model: videoseal # Default released VideoSeal v1.0, 256 bits, image mode.
   detection: message_verification # message_verification | score_only
   verification_p_threshold: 0.000001 # Experiment convention, not an API threshold.
+fair:
+  calibration_images: 32
+  target_psnr: 42.0
+  psnr_tolerance: 0.3
+  strength_min: 0.05
+  strength_max: 8.0
+  search_iterations: 16
 output_dir: outputs/

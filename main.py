@@ -10,6 +10,7 @@ from typing import assert_never
 import torch
 
 from errors import ExperimentError
+from fair import run_fair
 from images import SUFFIXES, load_image
 from metrics import Observation, Recorder
 from runtime import configure, memory_stats, versions
@@ -38,6 +39,14 @@ def run(config: Config) -> None:
         raise ExperimentError("output_dir must be inside this repository and outside image_dir")
     paths = selected_images(config)
     device = configure(config.seed)
+    match config.scenario:
+        case Scenario.FAIR:
+            run_fair(config, paths, (device, provenance))
+            return
+        case Scenario.BASELINE | Scenario.CROSS | Scenario.OVERWRITE | Scenario.COPY:
+            pass
+        case unreachable:
+            assert_never(unreachable)
     recorder = Recorder(config.videoseal)
     experiment = Experiment(config, recorder, TrustMarkWatermark(device, config.trustmark))
     match config.scenario:
@@ -45,6 +54,8 @@ def run(config: Config) -> None:
             experiment.videoseal = VideoSealWatermark(device)
         case Scenario.OVERWRITE | Scenario.COPY:
             pass
+        case Scenario.FAIR:
+            raise ExperimentError("Fair scenario must use run_fair")
         case unreachable:
             assert_never(unreachable)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -60,6 +71,8 @@ def run(config: Config) -> None:
                 experiment.cross_method(case)
             case Scenario.COPY:
                 experiment.copy_attack(case)
+            case Scenario.FAIR:
+                raise ExperimentError("Fair scenario must use run_fair")
             case unreachable:
                 assert_never(unreachable)
         if (index + 1) % 10 == 0 or index + 1 == len(paths):

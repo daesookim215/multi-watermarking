@@ -8,9 +8,10 @@ from PIL import Image
 from attacks import Attack, Estimator, apply_attack, estimate_residual, forge
 from errors import ExperimentError
 from images import Example, load_image, save_example
+from messages import payload
 from metrics import Context, Recorder, psnr
 from settings import Config
-from wm import TrustMarkWatermark, VideoSealWatermark, Watermark, payload
+from wm import TrustMarkWatermark, VideoSealWatermark, Watermark
 
 
 @dataclass(frozen=True, slots=True)

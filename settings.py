@@ -5,10 +5,12 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic_core import PydanticCustomError
 
 
 class Scenario(StrEnum):
+    FAIR = "fair"
     BASELINE = "baseline"
     OVERWRITE = "overwrite_same"
     CROSS = "cross_method"
@@ -34,6 +36,22 @@ class VideoSealSettings(BaseModel):
     verification_p_threshold: float = Field(default=1e-6, gt=0, lt=1)
 
 
+class FairSettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    calibration_images: int = Field(default=32, ge=1)
+    target_psnr: float = Field(default=42.0, gt=0)
+    psnr_tolerance: float = Field(default=0.3, gt=0)
+    strength_min: float = Field(default=0.05, gt=0)
+    strength_max: float = Field(default=8.0, gt=0)
+    search_iterations: int = Field(default=16, ge=1)
+
+    @model_validator(mode="after")
+    def ordered_bounds(self) -> "FairSettings":
+        if self.strength_max <= self.strength_min:
+            raise PydanticCustomError("strength_bounds", "fair.strength_max must exceed strength_min")
+        return self
+
+
 class Config(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     scenario: Scenario
@@ -42,7 +60,14 @@ class Config(BaseModel):
     seed: int = Field(default=0, ge=0)
     trustmark: TrustMarkSettings = TrustMarkSettings()
     videoseal: VideoSealSettings = VideoSealSettings()
+    fair: FairSettings = FairSettings()
     output_dir: Path = Path("outputs")
+
+    @model_validator(mode="after")
+    def evaluation_is_nonempty(self) -> "Config":
+        if self.scenario is Scenario.FAIR and self.n_images <= self.fair.calibration_images:
+            raise PydanticCustomError("calibration_split", "fair requires n_images > calibration_images")
+        return self
 
 
 def load_config(path: Path) -> Config:
