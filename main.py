@@ -11,6 +11,7 @@ import torch
 
 from errors import ExperimentError
 from fair import run_fair
+from fair_layered import run_fair_layered
 from images import SUFFIXES, load_image
 from metrics import Observation, Recorder
 from runtime import configure, memory_stats, versions
@@ -43,6 +44,9 @@ def run(config: Config) -> None:
         case Scenario.FAIR:
             run_fair(config, paths, (device, provenance))
             return
+        case Scenario.FAIR_LAYERED:
+            run_fair_layered(config, paths, (device, provenance))
+            return
         case Scenario.BASELINE | Scenario.CROSS | Scenario.OVERWRITE | Scenario.COPY:
             pass
         case unreachable:
@@ -54,7 +58,7 @@ def run(config: Config) -> None:
             experiment.videoseal = VideoSealWatermark(device)
         case Scenario.OVERWRITE | Scenario.COPY:
             pass
-        case Scenario.FAIR:
+        case Scenario.FAIR | Scenario.FAIR_LAYERED:
             raise ExperimentError("Fair scenario must use run_fair")
         case unreachable:
             assert_never(unreachable)
@@ -71,7 +75,7 @@ def run(config: Config) -> None:
                 experiment.cross_method(case)
             case Scenario.COPY:
                 experiment.copy_attack(case)
-            case Scenario.FAIR:
+            case Scenario.FAIR | Scenario.FAIR_LAYERED:
                 raise ExperimentError("Fair scenario must use run_fair")
             case unreachable:
                 assert_never(unreachable)

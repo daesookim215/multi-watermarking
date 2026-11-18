@@ -9,9 +9,8 @@ import torch
 from fair_attacks import ATTACKS, apply_fair_attack
 from fair_outputs import write_csv, write_summary
 from fair_quality import CalibrationSet, image_psnr
-from fair_records import FairContext, FairRecorder, Reading, Reference
+from fair_records import FairContext, FairRecorder, Reading, fair_reference
 from images import load_image
-from messages import payload
 from runtime import JsonValue, memory_stats
 from settings import Config
 from watermark_types import FairWatermark
@@ -34,17 +33,14 @@ def run_fair(config: Config, paths: list[Path], execution: tuple[str, dict[str, 
     for index, path in enumerate(paths[split:], start=split):
         original = load_image(path)
         for method, calibration in zip(methods, calibrations, strict=True):
-            stream = 111 if method.name == "trustmark" else 121
-            message = payload(method.payload_length, (config.seed, index, stream))
             # Uniform independent raw references (NOT ECC codewords) preserve the
             # Bin(n, 0.5) null conditional on ANY unmarked decoder output.
-            reference = Reference(message, method.raw_reference(message),
-                                  payload(method.raw_length, (config.seed, index, stream + 1)))
+            reference = fair_reference(method, config.seed, index)
             controls = {attack.name: method.decode_raw(apply_fair_attack(original, attack))
                         for attack in ATTACKS}
             for point, strength in (("default", calibration.default.strength),
                                     ("psnr_matched", calibration.matched.strength)):
-                marked = method.embed(original, message, strength)
+                marked = method.embed(original, reference.payload, strength)
                 quality = image_psnr(original, marked)
                 for attack in ATTACKS:
                     attacked = apply_fair_attack(marked, attack)

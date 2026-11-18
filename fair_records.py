@@ -5,7 +5,8 @@ from math import isfinite
 from statistics import fmean
 
 from fair_stats import MeanCI, RateCI, bootstrap_mean, match_score, wilson
-from watermark_types import RawDecoded
+from messages import payload
+from watermark_types import FairWatermark, RawDecoded
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,6 +25,14 @@ class Reference:
     payload: str
     raw: str
     control: str
+
+
+def fair_reference(method: FairWatermark, seed: int, index: int) -> Reference:
+    """Use fair's independent payload and uniform raw-null streams."""
+    stream = {"trustmark": 111, "videoseal": 121}[method.name]
+    message = payload(method.payload_length, (seed, index, stream))
+    return Reference(message, method.raw_reference(message),
+                     payload(method.raw_length, (seed, index, stream + 1)))
 
 
 @dataclass(frozen=True, slots=True)

@@ -14,13 +14,14 @@ Edit `scenario` in `config.yaml`, then use the same command:
 
 | Scenario | Experiment |
 | --- | --- |
-| `fair` (default) | Common raw-bit verification at two alpha levels, default/matched quality, 20 attack conditions, independent unmarked controls and 95% confidence intervals. |
+| `fair_layered` (default) | TM + VS alone and stacked in both orders; fair raw-bit verification, solo PSNR-matched strengths, seven attacks and paired both-verified rates. |
+| `fair` | Common raw-bit verification at two alpha levels, default/matched quality, 20 attack conditions, independent unmarked controls and 95% confidence intervals. |
 | `baseline` | Each method separately; none, JPEG80, JPEG50, 256px resize/back, center crop retaining approximately 50% area, lossless RGB PNG round trip. Both decoders also see every unmarked original. |
 | `overwrite_same` | TrustMark P1 followed by a different P2. Decode the final image and score against both payloads. |
 | `cross_method` | TrustMark then VideoSeal, and VideoSeal then TrustMark. Decode both marks from each final image. |
 | `copy_attack` | Mark donor i with TrustMark; estimate marked-minus-denoised using adaptive Wiener 5x5 or median 3x3 per channel. Transfer to unmarked target (i+1) mod n with strengths 1, 2, 3 and target local-standard-deviation weighting. Include unmarked target controls. |
 
-The `fair` default selects the first 532 image filenames in sorted order from
+The `fair_layered` default selects the first 532 image filenames in sorted order from
 `/root/data/coco/val2017`. Fewer images cause an error. Preparation is an integer
 center-square crop followed by Lanczos resize to 512x512 RGB. Image symlinks are
 excluded. The dataset is read in place, one source/target pair at a time; no
@@ -96,7 +97,7 @@ API references checked for this implementation:
 
 ## Fair scenario
 
-`config.yaml` selects `fair`, with 532 sorted images: the first 32 calibrate
+Set `scenario: fair` in `config.yaml` for the original fair comparison, with 532 sorted images: the first 32 calibrate
 strength and are excluded from **both** evaluation quality points. The remaining
 500 share the same per-image messages across methods' quality points. Legacy
 scenarios still use their original loops and metrics; set their desired
@@ -198,10 +199,67 @@ bash -n run.sh
 CPU-only statistical/attack/calibration/output checks (no watermark weights):
 
 ```bash
-python -m pytest -q tests/test_fair.py
+python -m pytest -q
 ```
 
 The APIs and release artifacts were checked against public sources. Full pip
 resolution, checkpoint downloads, numerical model inference, and RTX 5090 memory
 usage still require execution on the remote host; syntax checks do not verify
 them. No commits are made by these scripts.
+
+## fair_layered: TrustMark + VideoSeal 중첩
+
+기본 `config.yaml`은 `fair_layered`다. 실행 진입점은 기존과 동일한
+`bash run.sh`이며, `fair`, `baseline`, `overwrite_same`, `cross_method`,
+`copy_attack`도 기존 설정으로 계속 실행할 수 있다. `cross_method`의 옛 판정
+프로토콜은 이 실험에 사용하지 않는다.
+
+정렬된 이미지 532장 중 앞 32장으로 각 방법을 **단독** 보정하고 나머지
+500장을 평가한다. fair의 `CalibrationSet`을 그대로 사용하여 평균 PSNR
+42.0±0.3 dB를 목표로 강도 0.05–8.0, 최대 16회 이분 탐색을 수행한다.
+결과의 `calibration`에는 강도, 탐색 이력, PSNR, 목표 달성 여부가 기록된다.
+도달 불가능하면 fair와 동일하게 가장 가까운 탐색값을 기록하므로
+`target_achieved`를 확인해야 한다. 평가는 `psnr_matched`만 사용하며,
+단독 보정 강도를 중첩에서도 고정한다. 중첩 최종 PSNR을 42 dB에 다시 맞추지는 않는다.
+
+각 이미지에 독립적인 TM/VS 메시지를 할당하고, 같은 메시지를 네 조건
+`tm_only`, `vs_only`, `tm_then_vs`, `vs_then_tm`에서 재사용한다.
+중간 이미지와 최종 이미지는 clip/round한 uint8 RGB다. 중간 픽셀은
+lossless PNG 왕복과 같으며 그 픽셀을 다음 삽입기의 입력으로 사용한다.
+최종 이미지와 원본 사이의 공격 전 평균 PSNR을 조건별로 별도 기록한다.
+전처리는 fair의 중앙 정사각형 crop과 Lanczos 512×512 RGB 변환이다.
+
+공격은 fair의 함수와 설정 중 none, JPEG Q50/Q30(4:2:0), resize 0.5 후
+복원, Gaussian blur σ1.0, rotation 5°(검정 여백), 면적 50% 중앙 crop 후
+복원의 7개다. 모든 조건·공격·이미지에서 **두 검출기 모두** 실행한다.
+fair의 raw 추출기를 사용하고 TM 100비트 BCH 코드워드와 VS 256비트를
+각자의 레퍼런스와 비교하여 정확 이항검정 상측 p≤1e-3를 verified로 판정한다.
+`both_verified`는 동일 이미지의 두 verified의 AND다. 단독 조건에서 넣지 않은
+방법의 verified는 해당 조건의 미삽입 대조다. 별도로 공격한 미삽입 원본을
+독립적인 uniform raw 레퍼런스와 비교하여 fair 방식 empirical FPR을 측정한다.
+원본 디코드는 조건 간 재사용하며 FPR 표본을 중복 합산하지 않는다.
+
+메시지 seed와 raw-null seed는 공용 `fair_reference`(111/121, 112/122),
+점수·검정·집계는 `FairRecorder`, CI는 fair의 Wilson 95%와 이미지 단위
+bootstrap 1,000회(seed stream 901)를 재사용한다. 모든 이미지가 분모에 포함되며
+잘못된 raw 출력은 실험을 중단한다. native payload exact recovery는 ECC 차이 때문에
+보조 지표다. CI는 셀별이며 다중 비교 보정은 없다.
+
+출력은 `outputs/results.json`(config, versions, 보정, 조건별 PSNR,
+조건×공격별 TM/VS/both verified와 CI, raw 정확도와 CI, native recovery와 CI,
+공격별 두 방법의 원본 FPR), `outputs/per_image.csv`(쌍을 이룬 두 검출 결과),
+`outputs/summary.md`(행=공격, 열=조건, 셀=TM % / VS % / 둘 다 %)다.
+마지막 로그는 기존과 같은 compact `RESULT_JSON `이다.
+
+한계: **두 방법만**, **단일 데이터셋**, **512 해상도**에서 수행하는
+알려진 메시지 검증 실험이다. blind presence 검출 성능으로 해석할 수 없다.
+TM BCH/version 비트의 상관 때문에 이항 null 가정을 주의해서 해석해야 하며,
+uniform raw 레퍼런스 기반 empirical FPR도 blind detector 보정은 아니다.
+독립적인 두 삽입의 강도를 유지하므로 중첩은 단독보다 화질 저하가 클 수 있다.
+
+GPU 실행 시간은 로컬에서 측정하지 않았다. 평가에는 이미지당 삽입 4회와
+검출 70회(4조건×7공격×2검출기 + 원본 7공격×2검출기), 총 삽입 2,000회와
+검출 35,000회가 필요하며 보정은 최대 삽입 1,216회가 추가된다.
+GPU와 디코더 지연에 따라 수십 분에서 수 시간 규모를 예상하며, 원격의
+`Processed 10/500`까지 걸린 평가 시간의 약 50배에 보정 시간을 더하면
+해당 GPU의 실행 시간을 추정할 수 있다.

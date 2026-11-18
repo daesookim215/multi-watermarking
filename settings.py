@@ -11,6 +11,7 @@ from pydantic_core import PydanticCustomError
 
 class Scenario(StrEnum):
     FAIR = "fair"
+    FAIR_LAYERED = "fair_layered"
     BASELINE = "baseline"
     OVERWRITE = "overwrite_same"
     CROSS = "cross_method"
@@ -65,7 +66,7 @@ class Config(BaseModel):
 
     @model_validator(mode="after")
     def evaluation_is_nonempty(self) -> "Config":
-        if self.scenario is Scenario.FAIR and self.n_images <= self.fair.calibration_images:
+        if self.scenario in (Scenario.FAIR, Scenario.FAIR_LAYERED) and self.n_images <= self.fair.calibration_images:
             raise PydanticCustomError("calibration_split", "fair requires n_images > calibration_images")
         return self
 
