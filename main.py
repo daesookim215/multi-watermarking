@@ -11,6 +11,7 @@ import torch
 
 from errors import ExperimentError
 from fair import run_fair
+from fair_cross_repeat import run_fair_cross_repeat
 from fair_repeat import run_fair_repeat
 from images import SUFFIXES, load_image
 from metrics import Observation, Recorder
@@ -41,6 +42,9 @@ def run(config: Config) -> None:
     paths = selected_images(config)
     device = configure(config.seed)
     match config.scenario:
+        case Scenario.FAIR_CROSS_REPEAT:
+            run_fair_cross_repeat(config, paths, (device, provenance))
+            return
         case Scenario.FAIR_REPEAT:
             run_fair_repeat(config, paths, (device, provenance))
             return
@@ -58,7 +62,7 @@ def run(config: Config) -> None:
             experiment.videoseal = VideoSealWatermark(device)
         case Scenario.OVERWRITE | Scenario.COPY:
             pass
-        case Scenario.FAIR | Scenario.FAIR_REPEAT:
+        case Scenario.FAIR | Scenario.FAIR_REPEAT | Scenario.FAIR_CROSS_REPEAT:
             raise ExperimentError("Fair scenario must use run_fair")
         case unreachable:
             assert_never(unreachable)
@@ -75,7 +79,7 @@ def run(config: Config) -> None:
                 experiment.cross_method(case)
             case Scenario.COPY:
                 experiment.copy_attack(case)
-            case Scenario.FAIR | Scenario.FAIR_REPEAT:
+            case Scenario.FAIR | Scenario.FAIR_REPEAT | Scenario.FAIR_CROSS_REPEAT:
                 raise ExperimentError("Fair scenario must use run_fair")
             case unreachable:
                 assert_never(unreachable)

@@ -147,7 +147,7 @@ def test_failed_ecc_still_scores_every_image_and_exports_controls(tmp_path: Path
 
 def test_default_config_reserves_calibration_prefix_and_legacy_still_parses() -> None:
     config = load_config(Path("config.yaml"))
-    assert config.scenario is Scenario.FAIR_REPEAT
+    assert config.scenario is Scenario.FAIR_CROSS_REPEAT
     assert config.n_images - config.fair.calibration_images == 500
     for scenario in (Scenario.BASELINE, Scenario.CROSS, Scenario.COPY, Scenario.OVERWRITE):
         assert Config(scenario=scenario, n_images=3, image_dir=Path(".")).scenario == scenario

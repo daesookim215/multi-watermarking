@@ -10,6 +10,7 @@ from pydantic_core import PydanticCustomError
 
 
 class Scenario(StrEnum):
+    FAIR_CROSS_REPEAT = "fair_cross_repeat"
     FAIR_REPEAT = "fair_repeat"
     FAIR = "fair"
     BASELINE = "baseline"
@@ -59,6 +60,11 @@ class RepeatSettings(BaseModel):
     trustmark_rm: bool = True
 
 
+class CrossRepeatSettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    rounds: int = Field(default=20, ge=1, le=20)
+
+
 class Config(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     scenario: Scenario
@@ -69,11 +75,12 @@ class Config(BaseModel):
     videoseal: VideoSealSettings = VideoSealSettings()
     fair: FairSettings = FairSettings()
     fair_repeat: RepeatSettings = RepeatSettings()
+    fair_cross_repeat: CrossRepeatSettings = CrossRepeatSettings()
     output_dir: Path = Path("outputs")
 
     @model_validator(mode="after")
     def evaluation_is_nonempty(self) -> "Config":
-        if self.scenario in (Scenario.FAIR, Scenario.FAIR_REPEAT) and self.n_images <= self.fair.calibration_images:
+        if self.scenario in (Scenario.FAIR, Scenario.FAIR_REPEAT, Scenario.FAIR_CROSS_REPEAT) and self.n_images <= self.fair.calibration_images:
             raise PydanticCustomError("calibration_split", "fair requires n_images > calibration_images")
         return self
 

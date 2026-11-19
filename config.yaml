@@ -1,5 +1,5 @@
-scenario: fair_repeat # fair_repeat | fair | baseline | overwrite_same | cross_method | copy_attack
-n_images: 532 # First 32 calibrate; remaining 500 evaluate in fair / fair_repeat.
+scenario: fair_cross_repeat # fair_cross_repeat | fair_repeat | fair | baseline | overwrite_same | cross_method | copy_attack
+n_images: 532 # First 32 calibrate; remaining 500 evaluate in all fair scenarios.
 image_dir: /root/data/coco/val2017
 seed: 0
 trustmark:
@@ -20,4 +20,6 @@ fair:
 fair_repeat:
   rounds: 20
   trustmark_rm: true # Q remover only; skip with a recorded reason if unavailable.
+fair_cross_repeat:
+  rounds: 20
 output_dir: outputs/

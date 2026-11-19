@@ -14,14 +14,15 @@ Edit `scenario` in `config.yaml`, then use the same command:
 
 | Scenario | Experiment |
 | --- | --- |
-| `fair_repeat` (default) | Same-method re-embedding for 20 rounds with fixed fair-matched strength; latest-message accuracy and cumulative quality curves. |
+| `fair_cross_repeat` (default) | Three mixed-method schedules over 20 rounds; track first ID, latest ID and latest ID from the first technology. |
+| `fair_repeat` | Same-method re-embedding for 20 rounds with fixed fair-matched strength; latest-message accuracy and cumulative quality curves. |
 | `fair` | Common raw-bit verification at two alpha levels, default/matched quality, 20 attack conditions, independent unmarked controls and 95% confidence intervals. |
 | `baseline` | Each method separately; none, JPEG80, JPEG50, 256px resize/back, center crop retaining approximately 50% area, lossless RGB PNG round trip. Both decoders also see every unmarked original. |
 | `overwrite_same` | TrustMark P1 followed by a different P2. Decode the final image and score against both payloads. |
 | `cross_method` | TrustMark then VideoSeal, and VideoSeal then TrustMark. Decode both marks from each final image. |
 | `copy_attack` | Mark donor i with TrustMark; estimate marked-minus-denoised using adaptive Wiener 5x5 or median 3x3 per channel. Transfer to unmarked target (i+1) mod n with strengths 1, 2, 3 and target local-standard-deviation weighting. Include unmarked target controls. |
 
-The `fair_repeat` default selects the first 532 image filenames in sorted order from
+The `fair_cross_repeat` default selects the first 532 image filenames in sorted order from
 `/root/data/coco/val2017`. Fewer images cause an error. Preparation is an integer
 center-square crop followed by Lanczos resize to 512x512 RGB. Image symlinks are
 excluded. The dataset is read in place, one source/target pair at a time; no
@@ -39,8 +40,8 @@ total peak on an RTX 5090 has not been measured locally. Weights download on
 first use: TrustMark into its installed package, VideoSeal into `ckpts/`.
 Overwrite/copy do not load VideoSeal weights.
 
-The following metric conventions describe the legacy scenarios; the `fair` and
-`fair_repeat` sections below define their complete-word scoring and failure handling.
+The following metric conventions describe the legacy scenarios; the `fair`,
+`fair_repeat` and `fair_cross_repeat` sections below define their complete-word scoring and failure handling.
 Legacy metrics are detection rate, exact whole-message match rate, mean per-image bit
 accuracy, and PSNR in dB. TrustMark uses variant Q, BCH_5, the maximum 61-bit
 payload, default strength 1.0, and its native ECC detection flag. If no bits are
@@ -211,7 +212,7 @@ them. No commits are made by these scripts.
 
 ## fair_repeat: same-method re-watermarking (20 rounds)
 
-The default `config.yaml` now selects `fair_repeat`. The execution contract remains
+Select `scenario: fair_repeat` in `config.yaml`. The execution contract remains
 `bash run.sh` on the remote GPU host. Existing scenarios remain selectable.
 The first 32 sorted images calibrate each base method's **solo, single-insertion**
 mean PSNR to 42.0 ± 0.3 dB using the existing fair `CalibrationSet`; the remaining
@@ -320,3 +321,91 @@ operation averages 0.1–0.5 s on the target GPU, the two-method case is roughly
 1.2–6 hours and the RM case roughly 2–10 hours, before model downloads and CPU
 scoring/CI/CSV overhead. These are throughput assumptions, not benchmark results;
 use actual early-run timings to refine them. Shared-GPU contention can dominate.
+
+## fair_cross_repeat: other-method re-watermarking (20 rounds)
+
+The default `config.yaml` selects `fair_cross_repeat`; execute with the unchanged
+`bash run.sh` on the remote GPU host. No local GPU run is needed for unit tests.
+This scenario reuses fair's solo `CalibrationSet` on the first 32 sorted images
+(42.0 ± 0.3 dB), then evaluates the remaining 500 images. Check calibration
+`target_achieved` and `status`: unreachable targets use the closest sampled
+strength, as in fair_repeat. Each technology keeps its solo strength at every
+round; cumulative distortion is never recalibrated. The Q remover is not loaded.
+`fair_cross_repeat.rounds` defaults to 20 and accepts 1..20 independently of
+`fair_repeat.rounds` and `fair_repeat.trustmark_rm`.
+
+Each condition starts independently from the same original:
+
+| Condition | k=1 | k=2..20 |
+| --- | --- | --- |
+| `tm_then_vs` | TM with m1 | VS with a new message every round |
+| `vs_then_tm` | VS with m1 | TM with a new message every round |
+| `alternate_tm_vs` | TM with m1 | VS on even k; TM on odd k, each with a new message |
+
+Every insertion crosses the same explicit clip/round uint8 RGB boundary as
+fair_repeat. Only `none` is evaluated. At **every** round, both decoders read the
+current image, once each, even at k=1. Each historical reference is tested using
+its own technology's decoded word. Decoder copies never feed the next insertion.
+
+Message keys are `SeedSequence([seed, sorted_image_index, condition_base+k])`:
+3100/3200/3300 for the table's three conditions, respectively. These streams are
+disjoint from fair, legacy and fair_repeat streams. Draws are independent across
+condition/image/round; accidental identical payloads are not rejected. Calibration
+retains fair's streams 111/121. FPR decodes each unmarked evaluation original once
+per technology, using independent uniform **raw** references at streams 3400
+(TM) and 3500 (VS). FPR is shared across conditions and is not pooled over rounds.
+
+For each condition×k, JSON contains:
+
+- `first_bit_acc`, `first_raw_bit_acc`, `first_verified`, and
+  `first_native_id_recovery`, always referring to m1.
+- `latest_bit_acc`, `latest_raw_bit_acc`, `latest_verified`, and native recovery,
+  referring to insertion k, regardless of technology.
+- `latest_A_bit_acc`, `latest_A_raw_bit_acc`, `latest_A_verified`, and native
+  recovery, referring to the latest insertion using the **first** technology A.
+  This is m1 in the two one-way schedules; in alternating rounds it advances on
+  odd k and remains the preceding odd layer on even k.
+- `per_layer_verified[i-1]` for insertion i, with `layer_methods` identifying each
+  layer's technology. Rows k=1..20 form a triangular historical detection matrix.
+- `mean_psnr_vs_original` with CI and `psnr_infinite_n`. Infinite mean is null
+  with its count; no images are dropped.
+
+All payload accuracy uses the existing `score_repeat` rule: TM's native ECC
+61-bit output when detected with the expected length, otherwise actual raw
+systematic bits 0..60. Full TM raw 100-bit accuracy is also reported. VS uses
+256 bits. First/latest/latest_A have separate ECC-failure and raw-fallback counts.
+Native ID recovery is exact unmodified native payload equality, independent of
+fallback. Verification uses `match_score`'s full-raw exact binomial p≤1e-3 test.
+Rates (including FPR) have Wilson 95% CI; accuracy and mean dB PSNR use fair's
+1000-resample image bootstrap, stream 901. Per-cell intervals have no multiplicity
+correction. This is known-message verification; TM's BCH/version correlations
+and the distinction from blind presence detection remain as documented for fair.
+
+Artifacts in `outputs/`:
+
+- `results.json`: config/provenance, calibration trials, strengths, filename split,
+  schedules/seeds, all aggregates, original TM/VS FPR, conventions and memory.
+  The final log line is `RESULT_JSON ` followed by the same compact JSON object.
+- `summary.md`: one table per condition; rows k=1..20, columns first ID payload
+  accuracy, first ID verification, latest payload accuracy, latest verification,
+  and PSNR, each with CI.
+- `cross_rewatermark.png`: the same 8×7-inch shared-x two-panel style as
+  fair_repeat, with **Bit Accuracy above PSNR** as specified for this experiment
+  (fair_repeat itself keeps its original PSNR-above-accuracy order). Each
+  condition has a bold first-ID line and a thin dashed latest-ID line in a shared
+  color; PSNR has one line per condition. English labels, x=1..20, 95% CI shading.
+- `cross_curve.csv`: means/CIs for payload/raw first/latest/latest_A and PSNR,
+  selected rates/CIs, layer technology identifiers and infinite counts.
+- `per_image.csv`: one image×condition×round×historical-layer row, including
+  payload/raw accuracy, p-value, native recovery, fallback and PSNR. Stage PSNR
+  repeats across layers; select one layer per stage for quality averaging.
+
+The default evaluation makes **30,000 insertions** (15,000 per technology) and
+**60,000 round decodes** (30,000 per technology), plus 1,000 original FPR decodes
+and solo calibration (up to 1,216 insertions for both methods at 16 iterations).
+For per-call seconds E_TM/E_VS/D_TM/D_VS, model time is approximately
+`15000*(E_TM+E_VS) + 30500*(D_TM+D_VS)`, plus calibration, image I/O and CPU
+statistics/output time. Using the same 100–500 ms per-operation planning range
+as fair_repeat gives about **2.5–12.6 hours** before calibration and CPU overhead.
+This is an assumption-based estimate, not a measured GPU benchmark; actual
+remote GPU/model timings determine duration.
