@@ -223,11 +223,9 @@ is no recalibration on the increasingly distorted image.
 TrustMark Q/BCH_5 (61 payload / 100 raw bits) and VideoSeal (256 bits) each start
 from the original, independently. At round k=1..20, insert a new independent
 message into the previous **uint8 RGB** result. Every insertion and removal crosses
-an explicit clip/round uint8 boundary. Decode the current image once per attack,
-then compare that same decoded word against all k historical messages. Attacked
-images never become inputs to the next insertion. `none` is evaluated every round;
-JPEG q50 (fair's in-memory 4:2:0 implementation) is supplementary at rounds
-1, 2, 3, 5, 10, 15, 20. `fair_repeat.jpeg_rounds` can select all 20 rounds;
+an explicit clip/round uint8 boundary. Decode the current image once per round,
+then compare that same decoded word against all k historical messages.
+The only condition is `none` (no transformations), evaluated every round.
 `fair_repeat.rounds` can be reduced for a smoke run.
 
 The main figure follows the TrustMark *Re-watermarking Performance* layout:
@@ -270,7 +268,7 @@ does not establish real Q-remover runtime compatibility on the remote host.
 Message RNG keys are `SeedSequence([seed, sorted_image_index, method_base+k])`,
 with bases 2110/2210/2310 for TrustMark/VideoSeal/RM. Round 0 is reserved for an
 independent uniform **raw** null reference, retaining fair's conditional binomial
-FPR convention. Each unmarked original is decoded under none/JPEG50 exactly once
+FPR convention. Each unmarked original is decoded under none exactly once
 per method for FPR; controls are not pooled across repeated rounds. Calibration
 keeps fair's existing streams. Confidence intervals reuse fair's Wilson and
 1000-resample image bootstrap (seed stream 901). Per-cell intervals have no
@@ -305,20 +303,20 @@ python -m pytest -q
 ```
 
 The fake pixel codec exercises 3 evaluation images × 3 and 20 rounds, fair calibration,
-chained quantized distortion, removal/reset, selected JPEG rounds, layer matrices,
+chained quantized distortion, removal/reset, none-only evaluation, layer matrices,
 paired aggregates, ECC/raw fallback, strict JSON, and artifact writing. It tests
 control flow and statistics, not model robustness.
 
-Expected work at default JPEG sampling:
+Expected work with none-only evaluation:
 
-- Two methods: 20,000 embeddings, 27,000 marked decodes + 2,000 original decodes.
-- With Q RM: **30,000 embeddings**, 40,500 marked decodes + 3,000 original decodes,
+- Two methods: 20,000 embeddings, 20,000 marked decodes + 1,000 original decodes.
+- With Q RM: **30,000 embeddings**, 30,000 marked decodes + 1,500 original decodes,
   plus 9,500 removals. Historical-message comparisons reuse each decoder output.
 - Solo calibration adds at most 2×32×(3+16)=1,216 embeddings with current search
-  settings. JPEG at all rounds raises marked decodes to 40,000 / 60,000.
+  settings.
 
 No GPU timing has been measured locally. As a planning example, if each model
 operation averages 0.1–0.5 s on the target GPU, the two-method case is roughly
-1.4–7 hours and the RM case roughly 2.3–12 hours, before model downloads and CPU
+1.2–6 hours and the RM case roughly 2–10 hours, before model downloads and CPU
 scoring/CI/CSV overhead. These are throughput assumptions, not benchmark results;
 use actual early-run timings to refine them. Shared-GPU contention can dominate.

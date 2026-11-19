@@ -117,19 +117,16 @@ def test_any_prior_accepts_one_surviving_message_among_multiple_priors() -> None
     assert row.all_verified.successes == row.latest_verified.successes == 0
 
 
-@pytest.mark.parametrize("rounds,jpeg_rounds,stage_n,layer_n,cell_n", [
-    (3, (1, 3), 30, 60, 10),
-    (20, (1, 2, 3, 5, 10, 15, 20), 162, 1596, 54),
-])
+@pytest.mark.parametrize("rounds", [3, 20])
 def test_three_image_cpu_smoke_chains_quantized_rounds_and_exports_artifacts(
-    tmp_path: Path, rounds: int, jpeg_rounds: tuple[int, ...], stage_n: int, layer_n: int, cell_n: int,
+    tmp_path: Path, rounds: int,
 ) -> None:
     paths = [tmp_path / f"{i}.png" for i in range(4)]
     for path in paths:
         Image.new("RGB", (512, 512), (80, 80, 80)).save(path)
     config = Config(scenario=Scenario.FAIR_REPEAT, n_images=4, image_dir=tmp_path,
                     fair=FairSettings(calibration_images=1),
-                    fair_repeat=RepeatSettings(rounds=rounds, jpeg_rounds=jpeg_rounds))
+                    fair_repeat=RepeatSettings(rounds=rounds))
     codec = PixelCodec()
     calibration = CalibrationSet(config, (paths[0],)).calibrate(codec)
     assert calibration.target_achieved
@@ -137,8 +134,10 @@ def test_three_image_cpu_smoke_chains_quantized_rounds_and_exports_artifacts(
                RepeatMethod("trustmark_rm", codec, calibration.matched.strength, 2310, reset_cover))
     recorder = RepeatEvaluation(config, methods).evaluate(paths)
     aggregates = recorder.aggregates()
-    assert len(recorder.rows) == stage_n
-    assert len(aggregates) == cell_n
+    assert len(recorder.rows) == 3 * 2 * rounds
+    assert len(aggregates) == 2 * rounds
+    assert {r.context.attack for r in recorder.rows} == {"none"}
+    assert {attack for _, attack in recorder.controls} == {"none"}
     original = load_image(paths[1])
     for method in methods:
         expected = original
@@ -161,11 +160,12 @@ def test_three_image_cpu_smoke_chains_quantized_rounds_and_exports_artifacts(
     write_repeat_outputs(tmp_path, recorder, aggregates)
     with (tmp_path / "per_image.csv").open() as handle:
         rows = list(csv.DictReader(handle))
-    assert len(rows) == layer_n
-    assert {int(r["k"]) for r in rows if r["attack"] == "jpeg_q50"} == set(jpeg_rounds)
+    assert len(rows) == 3 * 2 * rounds * (rounds + 1) // 2
+    assert {r["attack"] for r in rows} == {"none"}
     with (tmp_path / "rewatermark_curve.csv").open() as handle:
         curves = list(csv.DictReader(handle))
-    assert len(curves) == cell_n
+    assert len(curves) == 2 * rounds
+    assert {r["attack"] for r in curves} == {"none"}
     assert {int(r["k"]) for r in curves if r["attack"] == "none"} == set(range(1, rounds + 1))
 
 
@@ -181,9 +181,8 @@ def test_infinite_psnr_is_disclosed_in_strict_json_without_dropping_images() -> 
     json.dumps(asdict(row), allow_nan=False)
 
 
-@pytest.mark.parametrize("settings", [{"rounds": 0}, {"rounds": 21},
-                                     {"jpeg_rounds": [1, 1]}, {"jpeg_rounds": [0]}, {"jpeg_rounds": [21]}])
-def test_repeat_config_rejects_invalid_rounds(settings: dict[str, int | list[int]]) -> None:
+@pytest.mark.parametrize("settings", [{"rounds": 0}, {"rounds": 21}])
+def test_repeat_config_rejects_invalid_rounds(settings: dict[str, int]) -> None:
     with pytest.raises(ValueError):
         RepeatSettings.model_validate(settings)
 
@@ -222,7 +221,7 @@ def test_runner_writes_results_and_last_compact_log_with_optional_q_remover(
         Image.new("RGB", (512, 512), (80, 80, 80)).save(path)
     config = Config(scenario=Scenario.FAIR_REPEAT, n_images=4, image_dir=tmp_path,
                     output_dir=tmp_path / "outputs", fair=FairSettings(calibration_images=1),
-                    fair_repeat=RepeatSettings(rounds=3, jpeg_rounds=(1, 3)))
+                    fair_repeat=RepeatSettings(rounds=3))
     run_fair_repeat(config, paths, ("cpu", {"source": "fake-codec smoke"}))
     result = json.loads((config.output_dir / "results.json").read_text())
     last_line = capsys.readouterr().out.splitlines()[-1]
@@ -232,7 +231,9 @@ def test_runner_writes_results_and_last_compact_log_with_optional_q_remover(
     assert result["trustmark_rm"]["enabled"] == remover_available
     expected = {"trustmark", "videoseal", "trustmark_rm"} if remover_available else {"trustmark", "videoseal"}
     assert {r["method"] for r in result["aggregates"]} == expected
-    assert len(result["empirical_fpr"]) == len(expected) * 2
+    assert len(result["empirical_fpr"]) == len(expected)
+    assert {r["attack"] for r in result["aggregates"]} == {"none"}
+    assert {r["attack"] for r in result["empirical_fpr"]} == {"none"}
     assert all(r["verified"]["n"] == 3 for r in result["empirical_fpr"])
     assert all(len(r["per_layer_verified"]) == r["k"] for r in result["aggregates"])
     assert all(r["n"] == 3 for r in result["aggregates"])

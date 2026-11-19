@@ -56,14 +56,7 @@ class FairSettings(BaseModel):
 class RepeatSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     rounds: int = Field(default=20, ge=1, le=20)
-    jpeg_rounds: tuple[int, ...] = (1, 2, 3, 5, 10, 15, 20)
     trustmark_rm: bool = True
-
-    @model_validator(mode="after")
-    def valid_jpeg_rounds(self) -> "RepeatSettings":
-        if len(set(self.jpeg_rounds)) != len(self.jpeg_rounds) or any(k < 1 or k > 20 for k in self.jpeg_rounds):
-            raise PydanticCustomError("jpeg_rounds", "jpeg_rounds must be unique rounds in 1..20")
-        return self
 
 
 class Config(BaseModel):

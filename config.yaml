@@ -19,6 +19,5 @@ fair:
   search_iterations: 16
 fair_repeat:
   rounds: 20
-  jpeg_rounds: [1, 2, 3, 5, 10, 15, 20]
   trustmark_rm: true # Q remover only; skip with a recorded reason if unavailable.
 output_dir: outputs/

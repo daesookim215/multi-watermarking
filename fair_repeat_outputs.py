@@ -41,7 +41,7 @@ def format_mean(mean: MeanCI | None) -> str:
 
 def write_repeat_summary(path: Path, rows: list[RepeatAggregate]) -> None:
     lines = ["# Fair repeat", "", "95% Wilson rate CI; image-bootstrap mean CI.",
-             "Main curves: none; JPEG50 is supplementary. PSNR is pre-attack vs original.",
+             "Condition: none (no transformations). PSNR is measured vs original.",
              "TM payload accuracy uses raw first 61 bits on ECC/schema failure; see fallback counts.", ""]
     groups = dict.fromkeys((r.method, r.attack) for r in rows)
     for method, attack in groups:

@@ -23,7 +23,7 @@ from watermark_types import FairWatermark
 if TYPE_CHECKING:
     from runtime import JsonValue
 
-REPEAT_ATTACKS: Final = tuple(a for a in ATTACKS if a.name in {"none", "jpeg_q50"})
+REPEAT_ATTACKS: Final = tuple(a for a in ATTACKS if a.name == "none")
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,8 +69,6 @@ class RepeatEvaluation:
                     current = to_image(to_array(method.codec.embed(current, reference.payload, method.strength)))
                     quality = image_psnr(original, current)
                     for attack in REPEAT_ATTACKS:
-                        if attack.name == "jpeg_q50" and k not in self.config.fair_repeat.jpeg_rounds:
-                            continue
                         decoded = method.codec.decode_raw(apply_fair_attack(current, attack))
                         context = RepeatContext(index, path.name, method.name, attack.name, k,
                                                 quality, removal_quality)
@@ -130,7 +128,7 @@ def run_fair_repeat(config: Config, paths: list[Path], execution: tuple[str, dic
             "seed": "SeedSequence([seed, sorted image index, stream+k]), k=1..20; method bases TM=2110, VS=2210, RM=2310. k=0 independent uniform raw FPR reference. Calibration retains fair's 111/121 streams. Independent random draws, not enforced unique values.",
             "verification": "Fair match_score exact binomial upper tail <=1e-3 on full raw 100/256 bits; all/any are paired image events, never products of marginal rates. per_layer_verified[i-1] refers to message i at round k. k=1 any_prior is null.",
             "bit_accuracy": "Latest TM/RM: ECC native 61-bit payload when detected and length=61; otherwise raw systematic bits [0:61], never a constant 0.5. ecc_failure_n counts failed native detection; payload_raw_fallback_n also includes wrong decoded schema/length. Native exact ID equality uses unmodified native output. VS: 256 raw bits. latest_raw_bit_acc: full TM 100 / VS 256 bits.",
-            "controls": "Fair unmarked originals under none/JPEG50 with independent uniform full raw references; one trial per image/method/attack, never pooled over rounds. RM controls use the original, not a removed original.",
+            "controls": "Fair unmarked originals under none with independent uniform full raw references; one trial per image/method, never pooled over rounds. RM controls use the original, not a removed original.",
             "ci": "Fair Wilson 95% for rates; fair 1000-resample image percentile bootstrap for accuracy and PSNR, seed stream 901. Per-cell intervals, no multiplicity correction.",
             "limitations": "Known-message verification, not blind detection. TM BCH/version correlations limit binomial interpretation; uniform-reference empirical FPR does not calibrate blind detection. Same format as paper figure, different fixed fair strength and payload settings; not an exact paper reproduction.",
         },
