@@ -14,7 +14,7 @@ Edit `scenario` in `config.yaml`, then use the same command:
 
 | Scenario | Experiment |
 | --- | --- |
-| `fair` (default) | Common raw-bit verification at two alpha levels, default/matched quality, 20 attack conditions, independent unmarked controls and 95% confidence intervals. |
+| `fair` (default) | Common raw-bit verification at two alpha levels, selectable default/matched quality, 39 attack conditions, independent unmarked controls and 95% confidence intervals. |
 | `baseline` | Each method separately; none, JPEG80, JPEG50, 256px resize/back, center crop retaining approximately 50% area, lossless RGB PNG round trip. Both decoders also see every unmarked original. |
 | `overwrite_same` | TrustMark P1 followed by a different P2. Decode the final image and score against both payloads. |
 | `cross_method` | TrustMark then VideoSeal, and VideoSeal then TrustMark. Decode both marks from each final image. |
@@ -103,6 +103,12 @@ scenarios still use their original loops and metrics; set their desired
 `n_images` explicitly (previous default: 200). `run.sh` and its fixed
 `python -u main.py --config config.yaml` entry remain unchanged.
 
+This extended node sets `fair.quality_points: [psnr_matched]`, skipping the
+default evaluation point. Omitting the option retains the original
+`[default, psnr_matched]` behavior. The list must be nonempty, contain only these
+names, and have no duplicates. Calibration still measures the default strength
+and retains the same search and JSON calibration fields.
+
 TrustMark Q/BCH_5 inserts 61 payload bits, 35 BCH bits and 4 version bits. We
 form the 100-bit reference using upstream `ecc.encode_binary([payload])`, exactly
 as `TrustMark.encode` does. A temporary forward hook on `model.decoder.decoder`
@@ -145,10 +151,11 @@ range or tolerance is not reached, the closest sampled value is used and the
 failure is explicit. No evaluation image participates in calibration. Evaluation
 PSNR can differ from calibration PSNR and is reported separately in aggregates.
 
-The 20 in-memory conditions are none; JPEG quality 90/70/50/30 (4:2:0); Lanczos
-resize at 0.75/0.5/0.25 and back to 512; center crop retaining approximately
-90/75/50/25% **area**, each with resize-back and crop-only variants; Gaussian blur
-sigma 1/2 (Pillow radius convention); rotation 2/5 degrees, bilinear, black fill,
+The 39 in-memory conditions are none; JPEG quality 90/70/50/30/20/10/5 (4:2:0);
+Lanczos resize at 0.75/0.5/0.25/0.125/0.0625 and back to 512; center crop
+retaining approximately 90/75/60/50/40/25/10% **area**, each with resize-back and
+crop-only variants; Gaussian blur sigma 1/2/3/4/6/8 (Pillow radius convention);
+rotation 2/5/10/15/30/45 degrees, bilinear, black fill,
 `expand=False`. Crop-only images reach the native decoder at their cropped size.
 No lossless PNG control enters this scenario. Aggregate `mean_psnr` always measures
 the **pre-attack marked image against the original**, so crop geometry does not
@@ -163,6 +170,13 @@ multiple-comparison correction. Messages preserve NumPy
 and independent control streams 112/122 avoid legacy streams. Decoder work is
 batch size one. A progress line appears every 10 evaluated images. Existing
 runtime allocator/workspace limits are retained.
+
+For 500 evaluation images and two methods, the original fair grid required
+60,000 decodes (20 attacks times two marked quality points plus one unmarked
+control). This node requires 78,000 (39 attacks times one marked point plus one
+control), or 1.30 times the decode work; evaluation embeds fall from 2,000 to
+1,000. With unchanged calibration, budget roughly 1.2–1.3 times the original
+fair runtime if decoding dominates. This is an estimate, without GPU timing.
 
 Fair outputs are `outputs/results.json` (configuration, versions, calibration,
 filenames, memory and quality/method/attack aggregates), `outputs/per_image.csv`

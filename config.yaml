@@ -11,6 +11,7 @@ videoseal:
   detection: message_verification # message_verification | score_only
   verification_p_threshold: 0.000001 # Experiment convention, not an API threshold.
 fair:
+  quality_points: [psnr_matched]
   calibration_images: 32
   target_psnr: 42.0
   psnr_tolerance: 0.3

@@ -38,6 +38,9 @@ class VideoSealSettings(BaseModel):
 
 class FairSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
+    quality_points: tuple[Literal["default", "psnr_matched"], ...] = Field(
+        default=("default", "psnr_matched"), min_length=1, max_length=2,
+    )
     calibration_images: int = Field(default=32, ge=1)
     target_psnr: float = Field(default=42.0, gt=0)
     psnr_tolerance: float = Field(default=0.3, gt=0)
@@ -47,6 +50,8 @@ class FairSettings(BaseModel):
 
     @model_validator(mode="after")
     def ordered_bounds(self) -> "FairSettings":
+        if len(set(self.quality_points)) != len(self.quality_points):
+            raise PydanticCustomError("quality_points", "fair.quality_points must be unique")
         if self.strength_max <= self.strength_min:
             raise PydanticCustomError("strength_bounds", "fair.strength_max must exceed strength_min")
         return self

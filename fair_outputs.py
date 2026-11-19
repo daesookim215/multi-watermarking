@@ -25,6 +25,8 @@ def write_summary(path: Path, aggregates: list[FairAggregate]) -> None:
     lines = ["# Fair comparison", "", "Cells: verified@1e-3 % (Wilson 95% CI) / raw bit accuracy.",
              "PSNR is pre-attack marked-vs-original quality; controls use the same attacks.", ""]
     for point in ("default", "psnr_matched"):
+        if not any(row.quality_point == point for row in aggregates):
+            continue
         lines.extend([f"## {point}", "", "| Attack | TrustMark | VideoSeal |",
                       "| --- | --- | --- |"])
         groups = {(row.attack, row.method): row for row in aggregates if row.quality_point == point}

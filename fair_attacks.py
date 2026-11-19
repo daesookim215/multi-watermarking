@@ -30,12 +30,12 @@ class FairAttack:
 
 ATTACKS: Final = (
     FairAttack("none", Transform.NONE),
-    *(FairAttack(f"jpeg_q{q}", Transform.JPEG, q) for q in (90, 70, 50, 30)),
-    *(FairAttack(f"resize_{s}_back", Transform.RESIZE, s) for s in (0.75, 0.5, 0.25)),
+    *(FairAttack(f"jpeg_q{q}", Transform.JPEG, q) for q in (90, 70, 50, 30, 20, 10, 5)),
+    *(FairAttack(f"resize_{s}_back", Transform.RESIZE, s) for s in (0.75, 0.5, 0.25, 0.125, 0.0625)),
     *(FairAttack(f"crop_area_{a}_{'back' if back else 'only'}", Transform.CROP, a, back)
-      for a in (0.9, 0.75, 0.5, 0.25) for back in (True, False)),
-    *(FairAttack(f"blur_sigma_{s:.1f}", Transform.BLUR, s) for s in (1.0, 2.0)),
-    *(FairAttack(f"rotation_{a}", Transform.ROTATE, a) for a in (2, 5)),
+      for a in (0.9, 0.75, 0.6, 0.5, 0.4, 0.25, 0.1) for back in (True, False)),
+    *(FairAttack(f"blur_sigma_{s:.1f}", Transform.BLUR, s) for s in (1.0, 2.0, 3.0, 4.0, 6.0, 8.0)),
+    *(FairAttack(f"rotation_{a}", Transform.ROTATE, a) for a in (2, 5, 10, 15, 30, 45)),
 )
 
 

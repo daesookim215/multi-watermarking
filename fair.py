@@ -42,8 +42,10 @@ def run_fair(config: Config, paths: list[Path], execution: tuple[str, dict[str, 
                                   payload(method.raw_length, (config.seed, index, stream + 1)))
             controls = {attack.name: method.decode_raw(apply_fair_attack(original, attack))
                         for attack in ATTACKS}
-            for point, strength in (("default", calibration.default.strength),
-                                    ("psnr_matched", calibration.matched.strength)):
+            strengths = {"default": calibration.default.strength,
+                         "psnr_matched": calibration.matched.strength}
+            for point in config.fair.quality_points:
+                strength = strengths[point]
                 marked = method.embed(original, message, strength)
                 quality = image_psnr(original, marked)
                 for attack in ATTACKS:
@@ -78,7 +80,7 @@ def run_fair(config: Config, paths: list[Path], execution: tuple[str, dict[str, 
             "confidence_intervals": "Wilson 95% for all rates including FPR and native ECC flag. Raw accuracy: image-level percentile bootstrap, 1000 resamples, SeedSequence([seed,901]). Per-cell intervals, no multiplicity correction.",
             "mean_psnr": "Arithmetic mean of pre-attack marked-vs-original RGB PSNR in dB, repeated per attack (including crop-only). Null with psnr_infinite_n>0 means infinite mean, never omitted images. Calibration mean does not guarantee evaluation mean within tolerance.",
             "strength": "One global scalar per method; bounded bisection on calibration mean; closest sampled value if unreachable. TrustMark: absolute WM_STRENGTH. VideoSeal: absolute model.blender.scaling_w (default from loaded model).",
-            "attacks": "20 conditions; 512 RGB; JPEG 4:2:0; crop fractions are area, side rounded; Lanczos resize/back; PIL GaussianBlur radius=sigma; bilinear rotation, black fill, expand=False. No PNG control.",
+            "attacks": f"{len(ATTACKS)} conditions; 512 RGB; JPEG 4:2:0; crop fractions are area, side rounded; Lanczos resize/back; PIL GaussianBlur radius=sigma; bilinear rotation, black fill, expand=False. No PNG control.",
             "raw_null": "Binomial theory assumes independent fair matches under the null. TrustMark marked references contain correlated BCH/version bits; empirical FPR with uniform references is essential and is not a blind detector calibration.",
         },
     }
