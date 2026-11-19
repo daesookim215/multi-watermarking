@@ -14,13 +14,14 @@ Edit `scenario` in `config.yaml`, then use the same command:
 
 | Scenario | Experiment |
 | --- | --- |
-| `fair` (default) | Common raw-bit verification at two alpha levels, default/matched quality, 20 attack conditions, independent unmarked controls and 95% confidence intervals. |
+| `fair_repeat` (default) | Same-method re-embedding for 20 rounds with fixed fair-matched strength; latest-message accuracy and cumulative quality curves. |
+| `fair` | Common raw-bit verification at two alpha levels, default/matched quality, 20 attack conditions, independent unmarked controls and 95% confidence intervals. |
 | `baseline` | Each method separately; none, JPEG80, JPEG50, 256px resize/back, center crop retaining approximately 50% area, lossless RGB PNG round trip. Both decoders also see every unmarked original. |
 | `overwrite_same` | TrustMark P1 followed by a different P2. Decode the final image and score against both payloads. |
 | `cross_method` | TrustMark then VideoSeal, and VideoSeal then TrustMark. Decode both marks from each final image. |
 | `copy_attack` | Mark donor i with TrustMark; estimate marked-minus-denoised using adaptive Wiener 5x5 or median 3x3 per channel. Transfer to unmarked target (i+1) mod n with strengths 1, 2, 3 and target local-standard-deviation weighting. Include unmarked target controls. |
 
-The `fair` default selects the first 532 image filenames in sorted order from
+The `fair_repeat` default selects the first 532 image filenames in sorted order from
 `/root/data/coco/val2017`. Fewer images cause an error. Preparation is an integer
 center-square crop followed by Lanczos resize to 512x512 RGB. Image symlinks are
 excluded. The dataset is read in place, one source/target pair at a time; no
@@ -38,7 +39,9 @@ total peak on an RTX 5090 has not been measured locally. Weights download on
 first use: TrustMark into its installed package, VideoSeal into `ckpts/`.
 Overwrite/copy do not load VideoSeal weights.
 
-Metrics are detection rate, exact whole-message match rate, mean per-image bit
+The following metric conventions describe the legacy scenarios; the `fair` and
+`fair_repeat` sections below define their complete-word scoring and failure handling.
+Legacy metrics are detection rate, exact whole-message match rate, mean per-image bit
 accuracy, and PSNR in dB. TrustMark uses variant Q, BCH_5, the maximum 61-bit
 payload, default strength 1.0, and its native ECC detection flag. If no bits are
 returned, bit accuracy is null and excluded from its mean; the output also gives
@@ -96,7 +99,7 @@ API references checked for this implementation:
 
 ## Fair scenario
 
-`config.yaml` selects `fair`, with 532 sorted images: the first 32 calibrate
+For `fair`, select `scenario: fair`, with 532 sorted images: the first 32 calibrate
 strength and are excluded from **both** evaluation quality points. The remaining
 500 share the same per-image messages across methods' quality points. Legacy
 scenarios still use their original loops and metrics; set their desired
@@ -205,3 +208,117 @@ The APIs and release artifacts were checked against public sources. Full pip
 resolution, checkpoint downloads, numerical model inference, and RTX 5090 memory
 usage still require execution on the remote host; syntax checks do not verify
 them. No commits are made by these scripts.
+
+## fair_repeat: same-method re-watermarking (20 rounds)
+
+The default `config.yaml` now selects `fair_repeat`. The execution contract remains
+`bash run.sh` on the remote GPU host. Existing scenarios remain selectable.
+The first 32 sorted images calibrate each base method's **solo, single-insertion**
+mean PSNR to 42.0 ± 0.3 dB using the existing fair `CalibrationSet`; the remaining
+500 images evaluate. Check `calibration[].target_achieved` and `status`: as in fair,
+an unreachable target uses the closest sampled strength and is explicitly reported.
+The same selected absolute strength is used for every subsequent insertion; there
+is no recalibration on the increasingly distorted image.
+
+TrustMark Q/BCH_5 (61 payload / 100 raw bits) and VideoSeal (256 bits) each start
+from the original, independently. At round k=1..20, insert a new independent
+message into the previous **uint8 RGB** result. Every insertion and removal crosses
+an explicit clip/round uint8 boundary. Decode the current image once per attack,
+then compare that same decoded word against all k historical messages. Attacked
+images never become inputs to the next insertion. `none` is evaluated every round;
+JPEG q50 (fair's in-memory 4:2:0 implementation) is supplementary at rounds
+1, 2, 3, 5, 10, 15, 20. `fair_repeat.jpeg_rounds` can select all 20 rounds;
+`fair_repeat.rounds` can be reduced for a smoke run.
+
+The main figure follows the TrustMark *Re-watermarking Performance* layout:
+watermark times on x; top panel mean insertion PSNR **vs the original**, bottom
+panel latest-message bit accuracy. Both panels include image-bootstrap 95% CI.
+This uses fair-matched strength and the configured ECC payload, so it is a format
+comparison, not an exact reproduction of the paper's experimental settings.
+
+- `latest_bit_acc`: TrustMark/RM use the ECC-decoded 61-bit native payload when
+  detection succeeds and the returned payload has 61 bits. On ECC failure or an
+  unexpected schema length, compare the actual **raw systematic first 61 bits**
+  instead. No image receives a fabricated 0.5 score. `ecc_failure_n` and
+  `payload_raw_fallback_n` disclose failures and all fallback uses separately.
+  VideoSeal uses its full 256-bit output.
+- `latest_raw_bit_acc`: TrustMark/RM's full 100-bit codeword accuracy; VideoSeal's
+  256-bit accuracy. Both payload and raw accuracy with CI are in JSON/curve CSV.
+- `latest_verified`, `first_verified`, `any_prior_verified`, `all_verified`, and
+  `per_layer_verified[i-1]`: fair's full-raw-word exact binomial p≤1e-3 test.
+  Any/all use paired image-level events, never products of marginal rates.
+  `any_prior_verified` is null at k=1. Every cell carries a Wilson 95% CI.
+- Latest/first raw accuracy and native exact ID recovery are supplementary.
+  Native ID equality uses the unmodified native decoder output even on failure;
+  payload fallback does not turn native recovery into a success.
+- `mean_psnr_vs_original` and `mean_psnr_after_removal` contain mean/CI in dB.
+  Infinity is represented as null with an explicit infinite count, never by
+  dropping images. No removal measurement exists at k=1.
+
+`fair_repeat.trustmark_rm: true` requests a third curve using the same Q encoder
+and decoder plus Q's remover. The locally inspected pinned trustmark 0.9.2 source
+includes `trustmark_rm_Q` model entries and `remove_watermark`. When the remover
+loads, `trustmark_rm` removes the previous watermark before each k≥2 insertion
+(removal strength 1.0), quantizes, and inserts using the same solo-calibrated
+TrustMark strength. Round 1 embeds directly into the unmarked original. Its
+insertion and removal PSNR are both measured vs the original. If upstream model
+loading returns no remover, omit the RM method and record the reason in
+`results.json` and the log. There is no switch to P. Runtime inference errors
+abort rather than silently omitting failed images. Local fake-codec verification
+does not establish real Q-remover runtime compatibility on the remote host.
+
+Message RNG keys are `SeedSequence([seed, sorted_image_index, method_base+k])`,
+with bases 2110/2210/2310 for TrustMark/VideoSeal/RM. Round 0 is reserved for an
+independent uniform **raw** null reference, retaining fair's conditional binomial
+FPR convention. Each unmarked original is decoded under none/JPEG50 exactly once
+per method for FPR; controls are not pooled across repeated rounds. Calibration
+keeps fair's existing streams. Confidence intervals reuse fair's Wilson and
+1000-resample image bootstrap (seed stream 901). Per-cell intervals have no
+multiplicity correction. Verification is known-message testing, not blind presence
+detection; correlated BCH/version bits retain fair's limitations.
+
+Artifacts in `output_dir` (default `outputs/`):
+
+- `results.json`: config, versions, calibration trials/strengths, filenames,
+  all method×attack×k aggregates including the triangular per-layer matrix,
+  original FPR, RM availability/reason, conventions, and memory statistics.
+- `per_image.csv`: one image×method×attack×k×layer row with raw accuracy, p-value,
+  verification, native recovery, PSNR, and latest payload/fallback information.
+  Stage-level fields repeat across layer rows: select one layer per stage when
+  recomputing stage metrics. Raw words/messages are omitted to bound size.
+- `summary.md`: per-method/attack tables, k=1..20 for none, with latest/first/
+  any-prior/all detection, PSNR, and latest payload/raw accuracy.
+- `rewatermark_curve.csv`: mean/CI and fallback counts for every method/attack/k.
+- `rewatermark.png`: two-panel, none-only figure rendered with matplotlib's Agg
+  backend. `requirements.txt` includes matplotlib and the unchanged installer
+  installs it. CSV is always written; if matplotlib is absent, the reason is
+  recorded and the CSV remains available.
+
+The last log line is `RESULT_JSON ` followed by compact strict JSON including
+aggregates/per-layer matrices and metadata, excluding per-image observations.
+
+CPU verification (without loading model weights or running a GPU):
+
+```bash
+python -m py_compile *.py tests/*.py
+python -m pytest -q
+```
+
+The fake pixel codec exercises 3 evaluation images × 3 and 20 rounds, fair calibration,
+chained quantized distortion, removal/reset, selected JPEG rounds, layer matrices,
+paired aggregates, ECC/raw fallback, strict JSON, and artifact writing. It tests
+control flow and statistics, not model robustness.
+
+Expected work at default JPEG sampling:
+
+- Two methods: 20,000 embeddings, 27,000 marked decodes + 2,000 original decodes.
+- With Q RM: **30,000 embeddings**, 40,500 marked decodes + 3,000 original decodes,
+  plus 9,500 removals. Historical-message comparisons reuse each decoder output.
+- Solo calibration adds at most 2×32×(3+16)=1,216 embeddings with current search
+  settings. JPEG at all rounds raises marked decodes to 40,000 / 60,000.
+
+No GPU timing has been measured locally. As a planning example, if each model
+operation averages 0.1–0.5 s on the target GPU, the two-method case is roughly
+1.4–7 hours and the RM case roughly 2.3–12 hours, before model downloads and CPU
+scoring/CI/CSV overhead. These are throughput assumptions, not benchmark results;
+use actual early-run timings to refine them. Shared-GPU contention can dominate.

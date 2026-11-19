@@ -28,13 +28,13 @@ class TrustMarkWatermark:
     raw_length = 100
     default_strength = 1.0
 
-    def __init__(self, device: str, settings: TrustMarkSettings) -> None:
+    def __init__(self, device: str, settings: TrustMarkSettings, *, load_remover: bool = False) -> None:
         self.model = TrustMark(
             model_type=settings.model_variant,
             encoding_type=TrustMark.Encoding.BCH_5,
             device=device,
             verbose=False,
-            loadRemover=False,
+            loadRemover=load_remover,
         )
         if self.model.encoder is None or self.model.decoder is None:
             raise ExperimentError("TrustMark model download/load failed")
@@ -54,6 +54,10 @@ class TrustMarkWatermark:
         if packet.shape != (1, self.raw_length):
             raise ExperimentError(f"Unexpected TrustMark codeword: {packet.shape}")
         return "".join(str(int(bit)) for bit in packet[0])
+
+    @torch.inference_mode()
+    def remove_watermark(self, image: Image.Image) -> Image.Image:
+        return self.model.remove_watermark(image, WM_STRENGTH=1.0).convert("RGB")
 
     @torch.inference_mode()
     def decode_raw(self, image: Image.Image) -> RawDecoded:
