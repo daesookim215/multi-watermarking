@@ -1,0 +1,140 @@
+"""CPU witnesses for embedding policies: each method owns a pixel slot, so a
+same-method re-embedding overwrites its predecessor and different methods coexist."""
+
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from fair_policy import aggregate, run_fair_policy
+from fair_quality import Calibration, QualityTrial
+from fair_repeat import RepeatMethod
+from policy_eval import CONDITIONS, POLICIES, choose, preferences, run_policy
+from settings import Config, FairSettings, PolicySettings, Scenario
+from watermark_types import Decoded, RawDecoded
+
+NAMES = ("trustmark", "videoseal", "hidden", "mbrs", "dwt_dct_svd")
+
+
+class SlotCodec:
+    payload_length = 48
+    raw_length = 48
+    default_strength = 1.0
+
+    def __init__(self, name: str, offset: int) -> None:
+        self.name = name
+        self.offset = offset
+
+    def raw_reference(self, bits: str) -> str:
+        return bits
+
+    def embed(self, image: Image.Image, bits: str, strength: float = 1.0) -> Image.Image:
+        data = np.array(image)
+        flat = data.reshape(-1)
+        flat[self.offset:self.offset + 48] = [80 + int(b) for b in bits]
+        return Image.fromarray(data)
+
+    def decode_raw(self, image: Image.Image) -> RawDecoded:
+        bits = "".join(str(int(b % 2)) for b in np.array(image).reshape(-1)[self.offset:self.offset + 48])
+        return RawDecoded(bits, Decoded(None, bits))
+
+
+def methods() -> tuple[RepeatMethod, ...]:
+    return tuple(RepeatMethod(n, SlotCodec(n, i * 256), 1.0, 5100 + i * 1000) for i, n in enumerate(NAMES))
+
+
+def grey() -> Image.Image:
+    return Image.new("RGB", (512, 512), (80, 80, 80))
+
+
+def run(policy: str, prefs: list[int], cap: int = 3, image: int = 0):
+    return run_policy(policy, "clean", grey(), image, methods(), prefs, (0, image), cap, 85)
+
+
+def test_same_method_overwrites_and_naive_chain_is_lost() -> None:
+    rows = run("same", [0, 0, 0, 0])
+    assert [r.marks for r in rows] == [1, 2, 3, 4]
+    assert rows[-1].h_wm == pytest.approx(0.25)  # only the latest mark survives
+    assert rows[-1].h_chain == pytest.approx(0.25)  # no detection -> fresh chain each hop
+    assert rows[-1].latest_all
+
+
+def test_detect_chain_recovers_full_history_despite_overwrite() -> None:
+    rows = run("detect_chain", [1, 1, 1, 1])
+    assert rows[-1].h_wm == pytest.approx(0.25)
+    assert rows[-1].h_chain == pytest.approx(1.0)
+    assert all(r.chain_inherited for r in rows[1:])
+
+
+def test_multiwm_never_reembeds_present_method_and_respects_cap() -> None:
+    rows = run("multiwm", [2, 2, 0, 1, 3, 4, 0], cap=3)
+    embedded = [r.method for r in rows if r.action == "embed"]
+    assert embedded == ["hidden", "trustmark", "videoseal"]
+    assert [r.action for r in rows][:2] == ["embed", "record_only"]
+    assert max(r.marks for r in rows) == 3
+    assert all(r.h_chain == pytest.approx(1.0) for r in rows)
+    assert rows[-1].h_wm == pytest.approx(1.0)
+
+
+def test_naive_random_with_repeats_loses_overwritten_events() -> None:
+    rows = run("naive", [0, 1, 0, 2])
+    assert rows[-1].marks == 4 and rows[-1].h_wm == pytest.approx(0.75)
+    assert rows[-1].h_chain == pytest.approx(0.75)  # hop 1's mark was overwritten at hop 3
+
+
+def test_cyclic_and_choice_rules() -> None:
+    ms = methods()
+    assert [choose("cyclic", h, 2, 0, set(), ms, 3).name for h in (1, 2, 6)] == ["hidden", "mbrs", "hidden"]
+    assert choose("multiwm", 1, 0, 1, {"videoseal"}, ms, 3) is None
+    assert choose("multiwm", 1, 0, 1, {"a", "b", "c"}, ms, 3) is None
+    assert preferences(0, 7, 10, 5) == preferences(0, 7, 10, 5)
+
+
+def test_jpeg_condition_runs_and_aggregate_pairs_policies() -> None:
+    prefs = preferences(0, 0, 3, 5)
+    rows = []
+    for image in range(2):
+        for condition in CONDITIONS:
+            for policy in POLICIES:
+                rows += run_policy(policy, condition, grey(), image, methods(), prefs, (0, image), 3, 85)
+    summary = aggregate(rows, 0, 3)
+    assert len(summary["curves"]) == len(CONDITIONS) * len(POLICIES) * 3
+    assert {p["b"] for p in summary["paired_final"]} == {"naive", "cyclic", "detect_chain", "same"}
+
+
+def test_runner_writes_outputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                               capsys: pytest.CaptureFixture[str]) -> None:
+    codecs = methods()
+    monkeypatch.setitem(sys.modules, "wm", SimpleNamespace(
+        TrustMarkWatermark=lambda *_: codecs[0].codec, VideoSealWatermark=lambda *_: codecs[1].codec))
+    monkeypatch.setitem(sys.modules, "five_watermarks", SimpleNamespace(
+        BaselineWatermark=lambda _, name: codecs[2 if name == "hidden" else 3].codec,
+        DwtDctSvdWatermark=lambda: codecs[4].codec, BASELINE_REVISION="fake"))
+
+    def calibration(self, codec):
+        trial = QualityTrial(1, 42.0, 0)
+        return Calibration(codec.name, trial, trial, 42, 0.3, True, True, "matched", (trial,))
+    monkeypatch.setattr("fair_policy.CalibrationSet.calibrate", calibration)
+    paths = [tmp_path / f"{i:03d}.png" for i in range(6)]
+    for path in paths:
+        grey().save(path)
+    config = Config(scenario=Scenario.FAIR_POLICY, n_images=6, image_dir=tmp_path,
+                    fair=FairSettings(calibration_images=1), fair_policy=PolicySettings(images=5, hops=3),
+                    output_dir=tmp_path / "outputs")
+    run_fair_policy(config, paths, ("cpu", {}))
+    out = capsys.readouterr().out.splitlines()
+    result = json.loads((config.output_dir / "results.json").read_text())
+    assert out[-1].startswith("RESULT_JSON ")
+    assert all((config.output_dir / f).is_file() for f in ("policy_curves.png", "summary.md", "per_hop.jsonl"))
+    assert len(result["policy_filenames"]) == 5
+
+
+def test_config_requires_enough_images() -> None:
+    with pytest.raises(ValueError, match="n_images >= 282"):
+        Config(scenario=Scenario.FAIR_POLICY, n_images=281, image_dir=Path("."))
+    with pytest.raises(ValueError):
+        PolicySettings(images=7)

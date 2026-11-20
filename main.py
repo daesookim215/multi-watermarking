@@ -14,6 +14,7 @@ from fair import run_fair
 from fair_cross_repeat import run_fair_cross_repeat
 from fair_repeat import run_fair_repeat
 from fair_five_cycle import run_fair_five_cycle
+from fair_policy import run_fair_policy
 from images import SUFFIXES, load_image
 from metrics import Observation, Recorder
 from runtime import configure, memory_stats, versions
@@ -43,6 +44,9 @@ def run(config: Config) -> None:
     paths = selected_images(config)
     device = configure(config.seed)
     match config.scenario:
+        case Scenario.FAIR_POLICY:
+            run_fair_policy(config, paths, (device, provenance))
+            return
         case Scenario.FAIR_FIVE_CYCLE:
             run_fair_five_cycle(config, paths, (device, provenance))
             return
@@ -66,7 +70,7 @@ def run(config: Config) -> None:
             experiment.videoseal = VideoSealWatermark(device)
         case Scenario.OVERWRITE | Scenario.COPY:
             pass
-        case Scenario.FAIR | Scenario.FAIR_REPEAT | Scenario.FAIR_CROSS_REPEAT | Scenario.FAIR_FIVE_CYCLE:
+        case Scenario.FAIR | Scenario.FAIR_REPEAT | Scenario.FAIR_CROSS_REPEAT | Scenario.FAIR_FIVE_CYCLE | Scenario.FAIR_POLICY:
             raise ExperimentError("Fair scenario must use run_fair")
         case unreachable:
             assert_never(unreachable)
@@ -83,7 +87,7 @@ def run(config: Config) -> None:
                 experiment.cross_method(case)
             case Scenario.COPY:
                 experiment.copy_attack(case)
-            case Scenario.FAIR | Scenario.FAIR_REPEAT | Scenario.FAIR_CROSS_REPEAT | Scenario.FAIR_FIVE_CYCLE:
+            case Scenario.FAIR | Scenario.FAIR_REPEAT | Scenario.FAIR_CROSS_REPEAT | Scenario.FAIR_FIVE_CYCLE | Scenario.FAIR_POLICY:
                 raise ExperimentError("Fair scenario must use run_fair")
             case unreachable:
                 assert_never(unreachable)

@@ -10,6 +10,7 @@ from pydantic_core import PydanticCustomError
 
 
 class Scenario(StrEnum):
+    FAIR_POLICY = "fair_policy"
     FAIR_FIVE_CYCLE = "fair_five_cycle"
     FAIR_CROSS_REPEAT = "fair_cross_repeat"
     FAIR_REPEAT = "fair_repeat"
@@ -72,6 +73,14 @@ class FiveCycleSettings(BaseModel):
     pair_images: int = Field(default=100, ge=1)
 
 
+class PolicySettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    images: int = Field(default=250, ge=5, multiple_of=5)
+    hops: int = Field(default=10, ge=1, le=20)
+    depth_cap: int = Field(default=3, ge=1, le=5)
+    hop_jpeg_quality: int = Field(default=85, ge=1, le=100)
+
+
 class Config(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     scenario: Scenario
@@ -84,10 +93,15 @@ class Config(BaseModel):
     fair_repeat: RepeatSettings = RepeatSettings()
     fair_cross_repeat: CrossRepeatSettings = CrossRepeatSettings()
     fair_five_cycle: FiveCycleSettings = FiveCycleSettings()
+    fair_policy: PolicySettings = PolicySettings()
     output_dir: Path = Path("outputs")
 
     @model_validator(mode="after")
     def evaluation_is_nonempty(self) -> "Config":
+        if self.scenario is Scenario.FAIR_POLICY:
+            needed = self.fair.calibration_images + self.fair_policy.images
+            if self.n_images < needed:
+                raise PydanticCustomError("policy_split", f"fair_policy requires n_images >= {needed}")
         if self.scenario is Scenario.FAIR_FIVE_CYCLE:
             needed = self.fair.calibration_images + max(
                 self.fair_five_cycle.cycle_images, self.fair_five_cycle.pair_images)

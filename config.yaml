@@ -1,5 +1,5 @@
-scenario: fair_five_cycle
-n_images: 532 # First 32 calibrate; A uses next 500, B/C reuse next 100.
+scenario: fair_policy
+n_images: 282 # First 32 calibrate; policies use the next 250.
 image_dir: /root/data/coco/val2017
 seed: 0
 trustmark:
@@ -25,4 +25,9 @@ fair_cross_repeat:
 fair_five_cycle:
   cycle_images: 500 # Multiple of five, equal rotation assignment.
   pair_images: 100
+fair_policy:
+  images: 250 # Multiple of five (balanced 'same' rotation).
+  hops: 10
+  depth_cap: 3
+  hop_jpeg_quality: 85
 output_dir: outputs/

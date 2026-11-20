@@ -14,7 +14,8 @@ Edit `scenario` in `config.yaml`, then use the same command:
 
 | Scenario | Experiment |
 | --- | --- |
-| `fair_cross_repeat` (default) | Three mixed-method schedules over 20 rounds; track first ID, latest ID and latest ID from the first technology. |
+| `fair_policy` (default) | Five calibrated methods, 250 images x 10 hops. Each hop a party with a seeded preferred method embeds under one of five policies (same, naive, cyclic, multiwm = detect via ID registry + inherit manifest chain + no same-method re-embedding + depth cap 3, detect_chain = detect + chain but overwrite allowed), clean and with JPEG q85 after every hop. Reports history recovery H_chain, mark survival H_wm, latest_all, PSNR and paired final-hop differences. |
+| `fair_cross_repeat` | Three mixed-method schedules over 20 rounds; track first ID, latest ID and latest ID from the first technology. |
 | `fair_repeat` | Same-method re-embedding for 20 rounds with fixed fair-matched strength; latest-message accuracy and cumulative quality curves. |
 | `fair` | Common raw-bit verification at two alpha levels, default/matched quality, 20 attack conditions, independent unmarked controls and 95% confidence intervals. |
 | `baseline` | Each method separately; none, JPEG80, JPEG50, 256px resize/back, center crop retaining approximately 50% area, lossless RGB PNG round trip. Both decoders also see every unmarked original. |
