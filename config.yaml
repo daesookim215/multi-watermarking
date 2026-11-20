@@ -1,5 +1,5 @@
 scenario: fair_five_cycle
-n_images: 132 # First 32 calibrate; A uses next 60, B/C reuse next 100.
+n_images: 532 # First 32 calibrate; A uses next 500, B/C reuse next 100.
 image_dir: /root/data/coco/val2017
 seed: 0
 trustmark:
@@ -23,6 +23,6 @@ fair_repeat:
 fair_cross_repeat:
   rounds: 20
 fair_five_cycle:
-  cycle_images: 60 # Multiple of five, equal rotation assignment.
+  cycle_images: 500 # Multiple of five, equal rotation assignment.
   pair_images: 100
 output_dir: outputs/
