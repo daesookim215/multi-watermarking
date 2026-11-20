@@ -1,5 +1,5 @@
-scenario: fair_cross_repeat # fair_cross_repeat | fair_repeat | fair | baseline | overwrite_same | cross_method | copy_attack
-n_images: 532 # First 32 calibrate; remaining 500 evaluate in all fair scenarios.
+scenario: fair_five_cycle
+n_images: 132 # First 32 calibrate; A uses next 60, B/C reuse next 100.
 image_dir: /root/data/coco/val2017
 seed: 0
 trustmark:
@@ -14,7 +14,7 @@ fair:
   calibration_images: 32
   target_psnr: 42.0
   psnr_tolerance: 0.3
-  strength_min: 0.05
+  strength_min: 0.001 # Allow attenuating baseline residuals well below their defaults.
   strength_max: 8.0
   search_iterations: 16
 fair_repeat:
@@ -22,4 +22,7 @@ fair_repeat:
   trustmark_rm: true # Q remover only; skip with a recorded reason if unavailable.
 fair_cross_repeat:
   rounds: 20
+fair_five_cycle:
+  cycle_images: 60 # Multiple of five, equal rotation assignment.
+  pair_images: 100
 output_dir: outputs/

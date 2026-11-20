@@ -10,6 +10,7 @@ from pydantic_core import PydanticCustomError
 
 
 class Scenario(StrEnum):
+    FAIR_FIVE_CYCLE = "fair_five_cycle"
     FAIR_CROSS_REPEAT = "fair_cross_repeat"
     FAIR_REPEAT = "fair_repeat"
     FAIR = "fair"
@@ -65,6 +66,12 @@ class CrossRepeatSettings(BaseModel):
     rounds: int = Field(default=20, ge=1, le=20)
 
 
+class FiveCycleSettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    cycle_images: int = Field(default=60, ge=5, multiple_of=5)
+    pair_images: int = Field(default=100, ge=1)
+
+
 class Config(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     scenario: Scenario
@@ -76,10 +83,16 @@ class Config(BaseModel):
     fair: FairSettings = FairSettings()
     fair_repeat: RepeatSettings = RepeatSettings()
     fair_cross_repeat: CrossRepeatSettings = CrossRepeatSettings()
+    fair_five_cycle: FiveCycleSettings = FiveCycleSettings()
     output_dir: Path = Path("outputs")
 
     @model_validator(mode="after")
     def evaluation_is_nonempty(self) -> "Config":
+        if self.scenario is Scenario.FAIR_FIVE_CYCLE:
+            needed = self.fair.calibration_images + max(
+                self.fair_five_cycle.cycle_images, self.fair_five_cycle.pair_images)
+            if self.n_images < needed:
+                raise PydanticCustomError("five_split", f"fair_five_cycle requires n_images >= {needed}")
         if self.scenario in (Scenario.FAIR, Scenario.FAIR_REPEAT, Scenario.FAIR_CROSS_REPEAT) and self.n_images <= self.fair.calibration_images:
             raise PydanticCustomError("calibration_split", "fair requires n_images > calibration_images")
         return self

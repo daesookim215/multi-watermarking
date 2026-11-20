@@ -409,3 +409,116 @@ statistics/output time. Using the same 100–500 ms per-operation planning range
 as fair_repeat gives about **2.5–12.6 hours** before calibration and CPU overhead.
 This is an assumption-based estimate, not a measured GPU benchmark; actual
 remote GPU/model timings determine duration.
+
+## fair_five_cycle
+
+`config.yaml` now selects `fair_five_cycle`; the `bash run.sh` entry point is
+unchanged. No GPU run was performed during implementation. Existing scenario
+implementations and their calibration/scoring rules are unchanged.
+
+- First 32 sorted images calibrate five independent, fixed solo strengths to
+  PSNR 42.0 +/-0.3 dB using `CalibrationSet`. Any load error, malformed raw word,
+  or unsuccessful calibration aborts with the method name and closest trial;
+  methods are never skipped. The new adapters all support scalable residuals.
+- A uses the next `fair_five_cycle.cycle_images: 60` images, 12 per rotation.
+  The schedule is TrustMark, VideoSeal, HiDDeN, MBRS, DWT-DCT-SVD, rotated by
+  evaluation ordinal modulo five, repeated four times (20 insertions).
+  The image count must be divisible by five. All five detectors read each
+  quantized round; every historical ID is scored with its own detector.
+- B uses the next `pair_images: 100` images after the calibration prefix (so A
+  and B overlap). Each image supplies all 20 ordered off-diagonal pairs.
+  Five solo A images are reused across overwriters and cross-FPR controls;
+  only one original's five solo images are retained at a time. B also records
+  solo A verification and erasure conditional on solo A verifying, distinguishing
+  failed initial embedding from interference. The matrix diagonal is untested
+  (`null`/N/A), not a measured zero.
+- C summarizes original and cross-method false verification rates. Decoder
+  reads are collected while B's solo images are in memory, avoiding image files
+  or a second embedding pass. Null references are independent uniform **raw**
+  words, shared across image-source controls for each image/detector. These are
+  paired controls, not independent replicates or blind detector thresholds.
+- `n_images` must cover calibration + max(cycle_images, pair_images); default
+  132. Extra selected images are unused. Both evaluation prefixes exclude all
+  calibration images. Every round explicitly clips/rounds to RGB uint8.
+
+Adapters:
+
+| Method | Native/raw bits | Resolution and strength |
+| --- | --- | --- |
+| TrustMark | 61/100 | Existing Q/BCH_5 adapter; absolute WM_STRENGTH |
+| VideoSeal | 256/256 | Existing default adapter and checkpoint path; absolute blender.scaling_w |
+| HiDDeN | 48/48 | `videoseal.models.baselines.build_baseline('hidden')`, 256 processing size, default scaling_w 0.2 |
+| MBRS | 256/256 | `build_baseline('mbrs')`, 256 processing size, default scaling_w 1.0 |
+| DWT-DCT-SVD | 48/48 | `invisible-watermark==0.2.0`, OpenCV BGR at 512; original + strength * (encoded - original) |
+
+The baseline adapters use VideoSeal's image-mode `embed`/`detect` pipeline:
+resize to 256 with bilinear antialiasing, compute the baseline watermark
+residual, upsample it to 512 and add it to the original. Detection resizes to
+256; the adapter uses upstream normalization and zero-logit bit thresholds.
+Strength is the absolute residual multiplier in the upstream blender (not a
+second resize of the entire watermarked image). Upstream HiDDeN already emits
+a residual, whereas upstream MBRS subtracts the low-resolution input internally.
+
+`huggingface_hub` downloads only the required baseline files from
+[`tangtianzhong/img-wm-torchscript`](https://huggingface.co/tangtianzhong/img-wm-torchscript/tree/845dc751783db2a03a4b14ea600b0a4a9aba89aa),
+pinned to `845dc751783db2a03a4b14ea600b0a4a9aba89aa`, into `ckpts/`:
+`hidden_{encoder,decoder}_48b.pt`, `mbrs_256_m256_{encoder,decoder}.pt`.
+The MBRS loader also ensures the hidden encoder exists because the pinned
+upstream builder asserts its presence unconditionally. These filenames do not
+replace VideoSeal's checkpoint. See the pinned
+[baseline implementation](https://github.com/facebookresearch/videoseal/blob/870ca7fb33578b90f14c602016b6c2788096226e/videoseal/models/baselines.py)
+and [image pipeline](https://github.com/facebookresearch/videoseal/blob/870ca7fb33578b90f14c602016b6c2788096226e/videoseal/models/wam.py).
+
+A writes `outputs/cycle_results.json` and logs `RESULT_JSON_CYCLE ` **before** B
+or plotting starts; B failure preserves this checkpoint. Final artifacts are
+`results.json`, `summary.md`, `five_cycle.png`, `pair_matrix.png`, followed by
+one final `RESULT_JSON ` log line. Figures use English labels; cycle curves
+include image-bootstrap 95% bands. Round JSON reports latest IDs and first-cycle
+IDs by technology, both pooled and per rotation. Missing latest IDs are omitted
+before insertion, and `all5_latest_verified` is null before round five; afterwards
+it is one joint event per image. PSNR infinity is represented by null plus an
+explicit infinite count. Native exact recovery and TrustMark payload fallback
+follow `fair_repeat`; raw accuracy is reported separately.
+
+`message_survival` retains rotation, insertion round, current round, method,
+other-method overwrite count and same-method overwrite count. Each cell has
+one observation per image and Wilson/bootstrap intervals. `age_survival` pools
+by method and both overwrite counts, averages correlated IDs within each image,
+then bootstraps those image means. It reports both observation and image counts;
+repeated IDs are never treated as independent binomial trials. All intervals
+are per-cell, with no multiple-testing correction. Known-message binomial tests
+use each method's full raw length and p <= 1e-3. TrustMark's correlated BCH bits
+retain the interpretation limitations of the existing fair protocol.
+
+Planning estimates (not measured GPU performance): calibration 5–20 minutes,
+A 20–60 minutes, B including control decoding 10–45 minutes, C summary under one
+minute. Downloads are extra. Start logs report these ranges; every processed
+image reports elapsed time and extrapolated remaining time. A requires 1,200
+embeds and 6,000 decodes at defaults; B requires 2,500 embeds and 7,000 decodes
+including reused controls. CPU DWT/SVD work and GPU speed can change these
+ranges; the one-hour A target must be checked on the remote GPU.
+
+Implementation validation (CPU only, PyTorch 2.6.0 / VideoSeal 1.0 at the pinned
+commit; remote requirements remain CUDA PyTorch 2.11): `py_compile` passed and
+39 pytest tests passed, including fake-codec cycle/pair/control integration,
+failed-calibration abort, and preservation of A when B raises. Mutation checks
+confirmed tests reject a broken rotation, `any` replacing the image-level
+all5 conjunction, reused message streams, and solo scores replacing post-B
+scores. Both figures were rendered and visually inspected.
+
+Actual pinned HiDDeN/MBRS weights downloaded successfully. Each new adapter
+embedded/decoded a 512x512 `skimage.data.astronaut()` image on CPU. The extra
+one-image `CalibrationSet` smoke reached the target with these fixed strengths
+(calibration message differs from the subsequently tested message):
+
+| Adapter | Strength | Calibration PSNR | Test PSNR | Test raw accuracy | p-value |
+| --- | --- | --- | --- | --- | --- |
+| HiDDeN | 0.055681 | 41.871 | 41.424 | 41/48 (85.42%) | 3.12e-7 |
+| MBRS | 1.625797 | 42.281 | 42.061 | 256/256 (100%) | 8.64e-78 |
+| DWT-DCT-SVD | 0.594676 | 41.985 | 41.944 | 48/48 (100%) | 3.55e-15 |
+
+All three tested messages verified; HiDDeN did not exactly recover its native
+ID at matched strength. This smoke verifies adapter execution and calibration,
+not 60/100-image experiment performance or evaluation-wide PSNR tolerance.
+The five-method config allows strengths down to 0.001 so baseline residuals
+can be attenuated sufficiently; existing `FairSettings` defaults stay intact.
