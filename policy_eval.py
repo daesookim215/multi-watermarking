@@ -9,7 +9,7 @@ Optionally the final image of each policy is put through a set of ordinary edits
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite
 from pathlib import Path
 from time import perf_counter
@@ -18,6 +18,7 @@ import numpy as np
 from PIL import Image
 
 from attacks import round_trip
+from c2pa_ledger import C2paContext, C2paLedger, C2paRecord, binding_alg, binding_value
 from distortions import DISTORTIONS, apply_distortion
 from fair_quality import image_psnr
 from fair_repeat import RepeatMethod
@@ -132,7 +133,8 @@ def read(image: Image.Image, marks: list[Mark], manifests: dict[int, frozenset[i
 def run_policy(policy: str, condition: str, original: Image.Image, image: int,
                methods: tuple[RepeatMethod, ...], prefs: list[int], seed_key: tuple[int, int],
                depth_cap: int, jpeg_quality: int, resize: float = 0.75,
-               distortions: tuple[str, ...] = ()) -> tuple[list[HopRecord], list[FinalRecord]]:
+               distortions: tuple[str, ...] = (),
+               ledger: C2paLedger | None = None) -> tuple[list[HopRecord], list[FinalRecord]]:
     by_name = {m.name: m for m in methods}
     current = original.copy()
     marks: list[Mark] = []
@@ -148,15 +150,22 @@ def run_policy(policy: str, condition: str, original: Image.Image, image: int,
             inherited = frozenset().union(*(manifests[mark.resolves_to] for mark in detected))
         manifests[hop] = inherited | {hop}
         method = choose(policy, hop, image, preferred, present, methods, depth_cap)
+        parent_hops = sorted({m.resolves_to for m in detected}, reverse=True) if policy in DETECTING else []
         if method is None:
             newest = max(detected, key=lambda mark: mark.event)
             newest.resolves_to = hop
             action = "record_only"
+            bound = newest
         else:
             reference = method.reference(seed_key, hop)
             current = to_image(to_array(method.codec.embed(current, reference.payload, method.strength)))
             marks.append(Mark(method.name, reference, hop, hop))
             action = "embed"
+            bound = marks[-1]
+        if ledger is not None:
+            # The party publishes (pixels, sidecar manifest); distribution then strips the manifest.
+            ledger.sign(hop, current, (binding_alg(bound.method), binding_value(bound.reference.payload)),
+                        method is not None, parent_hops)
         current = hop_process(current, condition, jpeg_quality, resize)
         reading = read(current, marks, manifests, by_name, hop)
         verified = reading.verified
@@ -166,6 +175,10 @@ def run_policy(policy: str, condition: str, original: Image.Image, image: int,
                               all(reading.latest.values()), psnr if isfinite(psnr) else None))
     finals = []
     hops = len(prefs)
+    if ledger is not None:
+        alive = [m for m, ok in zip(marks, verified, strict=True) if ok]
+        ledger.recover(current, [(binding_alg(m.method), binding_value(m.reference.payload)) for m in alive],
+                       hops, rows[-1].h_chain)
     for name in distortions:
         edited = apply_distortion(current, name)
         reading = read(edited, marks, manifests, by_name, hops)
@@ -174,7 +187,7 @@ def run_policy(policy: str, condition: str, original: Image.Image, image: int,
     return rows, finals
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class PolicyEvaluation:
     seed: int
     split: int
@@ -186,10 +199,15 @@ class PolicyEvaluation:
     resize: float = 0.75
     distortion_conditions: tuple[str, ...] = ()
     distortions: tuple[str, ...] = DISTORTIONS
+    c2pa: C2paContext | None = None
+    c2pa_records: list[C2paRecord] = field(default_factory=list)
+    c2pa_examples: list[dict] = field(default_factory=list)
 
     def run(self, paths: list[Path]) -> tuple[list[HopRecord], list[FinalRecord]]:
         rows: list[HopRecord] = []
         finals: list[FinalRecord] = []
+        self.c2pa_records.clear()
+        self.c2pa_examples.clear()
         started = perf_counter()
         for index, path in enumerate(paths):
             original = load_image(path)
@@ -198,10 +216,16 @@ class PolicyEvaluation:
             for condition in self.conditions:
                 edits = self.distortions if condition in self.distortion_conditions else ()
                 for policy in POLICIES:
+                    ledger = C2paLedger(self.c2pa, policy, condition, index) if self.c2pa is not None else None
                     hop_rows, final_rows = run_policy(policy, condition, original, index, self.methods, prefs,
-                                                      key, self.depth_cap, self.jpeg_quality, self.resize, edits)
+                                                      key, self.depth_cap, self.jpeg_quality, self.resize, edits,
+                                                      ledger)
                     rows.extend(hop_rows)
                     finals.extend(final_rows)
+                    if ledger is not None:
+                        self.c2pa_records.append(ledger.record)
+                        if ledger.example is not None and len(self.c2pa_examples) < 1:
+                            self.c2pa_examples.append(ledger.example)
             done = index + 1
             elapsed = perf_counter() - started
             print(f"Processed {done}/{len(paths)} policy images; elapsed={elapsed:.1f}s "

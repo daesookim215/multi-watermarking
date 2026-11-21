@@ -125,7 +125,7 @@ def test_runner_writes_outputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         grey().save(path)
     config = Config(scenario=Scenario.FAIR_POLICY, n_images=6, image_dir=tmp_path,
                     fair=FairSettings(calibration_images=1), fair_policy=PolicySettings(images=5, hops=3, conditions=("clean", "platform"),
-                                                                               distortion_conditions=("clean",)),
+                                                                               distortion_conditions=("clean",), c2pa=True),
                     output_dir=tmp_path / "outputs")
     run_fair_policy(config, paths, ("cpu", {}))
     out = capsys.readouterr().out.splitlines()
@@ -135,6 +135,9 @@ def test_runner_writes_outputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         "policy_curves.png", "summary.md", "per_hop.jsonl", "per_distortion.jsonl", "distortion_hchain_clean.png"))
     assert {c["condition"] for c in result["curves"]} == {"clean", "platform"}
     assert len(result["distortion_table"]) == len(DISTORTIONS) * len(POLICIES)
+    assert len(result["c2pa"]) == 2 * len(POLICIES)
+    assert all(c["agreement"]["rate"] == 1.0 and c["invalid_manifest_rate"] == 0 for c in result["c2pa"])
+    assert (config.output_dir / "per_image_c2pa.jsonl").is_file()
     assert len(result["policy_filenames"]) == 5
 
 
@@ -180,3 +183,23 @@ def test_final_distortions_reuse_chain_and_aggregate() -> None:
 def test_platform_condition_runs() -> None:
     rows, _ = run_policy("multiwm", "platform", grey(), 0, methods(), [0, 1], (0, 0), 3, 85, 0.75)
     assert [r.condition for r in rows] == ["platform", "platform"]
+
+
+def test_c2pa_chain_matches_simulation_for_every_policy() -> None:
+    from c2pa_ledger import C2paContext, C2paLedger, TestPki
+    ctx = C2paContext(TestPki.generate())
+    cases = {"multiwm": [2, 2, 0, 1, 3, 4, 0], "detect_chain": [1, 1, 0, 1], "naive": [0, 1, 0, 2],
+             "same": [0, 0, 0], "cyclic": [0, 0, 0, 0, 0, 0]}
+    for policy, prefs in cases.items():
+        for condition in ("clean", "jpeg85"):
+            ledger = C2paLedger(ctx, policy, condition, 0)
+            rows, _ = run_policy(policy, condition, grey(), 0, methods(), prefs, (0, 0), 3, 85, ledger=ledger)
+            record = ledger.record
+            assert record.agrees and record.h_chain_c2pa == pytest.approx(rows[-1].h_chain), (policy, condition)
+            assert record.invalid_manifests == 0
+            assert set(record.codes) <= {"assertion.dataHash.mismatch"}
+            assert len(ledger.repository) == len(prefs)  # one signed manifest per hop
+    # Record-only hops re-point the newest mark's soft binding to their own manifest.
+    ledger = C2paLedger(ctx, "multiwm", "clean", 0)
+    run_policy("multiwm", "clean", grey(), 0, methods(), [2, 2], (0, 0), 3, 85, ledger=ledger)
+    assert list(ledger.registry.values()) == [ledger.hop_urn[2]]

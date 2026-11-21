@@ -15,4 +15,6 @@ transformers==4.57.6
 timm==0.9.16
 matplotlib==3.10.8
 invisible-watermark==0.2.0
+c2pa-python==0.39.0
+cryptography==46.0.3
 huggingface_hub==0.36.0

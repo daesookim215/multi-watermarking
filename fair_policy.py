@@ -14,6 +14,7 @@ from fair_quality import CalibrationSet
 from fair_repeat import RepeatMethod
 from fair_stats import bootstrap_mean, wilson
 from distortions import CATEGORY, DISTORTIONS
+from c2pa_ledger import C2paContext, C2paRecord, TestPki
 from policy_eval import POLICIES, FinalRecord, HopRecord, PolicyEvaluation
 from settings import Config
 
@@ -134,6 +135,49 @@ def aggregate_finals(finals: list[FinalRecord], seed: int) -> dict[str, object]:
     return {"distortion_table": table, "distortion_paired": paired, "method_survival": method_survival}
 
 
+def aggregate_c2pa(records: list[C2paRecord], seed: int) -> list[dict[str, object]]:
+    cells: dict[tuple[str, str], list[C2paRecord]] = defaultdict(list)
+    for r in records:
+        cells[(r.condition, r.policy)].append(r)
+    out = []
+    for (condition, policy), group in sorted(cells.items()):
+        codes: dict[str, int] = defaultdict(int)
+        for r in group:
+            for code in r.codes:
+                codes[code] += 1
+        out.append({
+            "condition": condition, "policy": policy, "n": len(group),
+            "h_chain_c2pa": _mean([r.h_chain_c2pa for r in group], seed),
+            "h_chain_sim": _mean([r.h_chain_sim for r in group], seed),
+            "agreement": _rate([r.agrees for r in group]),
+            "invalid_manifest_rate": sum(r.invalid_manifests for r in group) / max(1, sum(r.manifests_read for r in group)),
+            "chain_fully_recovered": _rate([r.recovered_hops == r.hops for r in group]),
+            "manifests_read": sum(r.manifests_read for r in group) / len(group),
+            "resolved_manifests": sum(r.resolved_manifests for r in group) / len(group),
+            "mean_store_bytes": sum(r.mean_store_bytes for r in group) / len(group),
+            "sign_ms_per_hop": 1000 * sum(r.sign_seconds / r.hops for r in group) / len(group),
+            "recover_ms": 1000 * sum(r.recover_seconds for r in group) / len(group),
+            "codes_images": dict(codes),
+        })
+    return out
+
+
+def c2pa_lines(table: list[dict[str, object]]) -> list[str]:
+    if not table:
+        return []
+    lines = ["", "## C2PA end-to-end (hop-10 recovery through soft bindings)", "",
+             "| condition | policy | H_chain C2PA | H_chain sim | agreement | full chain | invalid manifests | manifests read | store KB | sign ms/hop | recover ms |",
+             "|---|---|---|---|---|---|---|---|---|---|---|"]
+    for c in table:
+        lines.append(f"| {c['condition']} | {c['policy']} | {c['h_chain_c2pa']['mean']:.3f} | {c['h_chain_sim']['mean']:.3f} | "
+                     f"{c['agreement']['rate']:.3f} | {c['chain_fully_recovered']['rate']:.3f} | {c['invalid_manifest_rate']:.4f} | "
+                     f"{c['manifests_read']:.2f} | {c['mean_store_bytes'] / 1024:.1f} | {c['sign_ms_per_hop']:.1f} | {c['recover_ms']:.1f} |")
+    lines.append("")
+    lines.append("Validation codes (images with code): " + json.dumps(
+        {f"{c['condition']}/{c['policy']}": c["codes_images"] for c in table}))
+    return lines
+
+
 def write_distortion_outputs(output: Path, finals_summary: dict[str, object]) -> list[str]:
     table = finals_summary["distortion_table"]
     if not table:
@@ -241,13 +285,15 @@ def run_fair_policy(config: Config, paths: list[Path], execution: tuple[str, dic
     policy_paths = paths[split:split + settings.images]
     evaluation = PolicyEvaluation(config.seed, split, methods, settings.hops, settings.depth_cap,
                                   settings.hop_jpeg_quality, tuple(settings.conditions), settings.platform_resize,
-                                  tuple(settings.distortion_conditions))
+                                  tuple(settings.distortion_conditions),
+                                  c2pa=C2paContext(TestPki.generate()) if settings.c2pa else None)
     print(f"STAGE policies start images={len(policy_paths)}", flush=True)
     started = perf_counter()
     rows, finals = evaluation.run(policy_paths)
     timings["policy_seconds"] = perf_counter() - started
     summary = aggregate(rows, config.seed, settings.hops)
     finals_summary = aggregate_finals(finals, config.seed)
+    c2pa_table = aggregate_c2pa(evaluation.c2pa_records, config.seed)
     output = config.output_dir
     output.mkdir(parents=True, exist_ok=True)
     with (output / "per_hop.jsonl").open("w", encoding="utf-8") as handle:
@@ -257,7 +303,14 @@ def run_fair_policy(config: Config, paths: list[Path], execution: tuple[str, dic
         with (output / "per_distortion.jsonl").open("w", encoding="utf-8") as handle:
             for row in finals:
                 handle.write(json.dumps(asdict(row), allow_nan=False) + "\n")
-    write_policy_outputs(output, summary, settings.hops, write_distortion_outputs(output, finals_summary))
+    if evaluation.c2pa_records:
+        with (output / "per_image_c2pa.jsonl").open("w", encoding="utf-8") as handle:
+            for record in evaluation.c2pa_records:
+                handle.write(json.dumps(asdict(record), allow_nan=False) + "\n")
+        if evaluation.c2pa_examples:
+            (output / "example_manifest.json").write_text(json.dumps(evaluation.c2pa_examples[0], indent=2), encoding="utf-8")
+    write_policy_outputs(output, summary, settings.hops,
+                         write_distortion_outputs(output, finals_summary) + c2pa_lines(c2pa_table))
     results = {
         "config": config.model_dump(mode="json"), "versions": provenance,
         "baseline_revision": BASELINE_REVISION,
@@ -266,13 +319,14 @@ def run_fair_policy(config: Config, paths: list[Path], execution: tuple[str, dic
         "methods": [{"name": m.name, "strength": m.strength, "stream": m.stream,
                      "payload_length": m.codec.payload_length, "raw_length": m.codec.raw_length} for m in methods],
         "policy_filenames": [p.name for p in policy_paths],
-        **summary, **finals_summary, "timings": timings,
+        **summary, **finals_summary, "c2pa": c2pa_table, "timings": timings,
         "conventions": {
             "scenario": "Each hop one party receives the content with metadata stripped, writes a manifest and may embed. Preferred method per hop drawn uniformly from the five (SeedSequence([seed, image, 7000])), identical across policies and conditions (paired).",
             "policies": "same: method = image index mod 5 every hop. naive: preferred, no detection. cyclic: (index + hop - 1) mod 5. multiwm: detect via ID registry, inherit chains of all detected marks, embed preferred only if its method is absent and fewer than depth_cap methods are present, else record-only (newest detected mark re-resolves to the new manifest). detect_chain: detect and inherit like multiwm but always embed preferred (same-method overwrite allowed).",
             "detection": "Known-message verification against the image's own registry IDs: decode each embedded method once per hop, exact binomial p<=1e-3 on complete raw words. The party's detection equals the previous hop's reading. Registry matching against a global ID set would raise false matches; not modelled.",
             "metrics": "H_chain = |union of manifests resolved by verified marks| / hop. H_wm = verified marks / embedded marks. latest_all = latest mark of every embedded method verified. PSNR vs original after hop processing; identical images give null.",
             "conditions": "clean: no processing. jpeg85: Pillow JPEG quality hop_jpeg_quality, 4:2:0, after every hop including the last (platform re-encode). platform: LANCZOS resize to platform_resize x 512 and back, then the same JPEG, after every hop.",
+            "c2pa": "If fair_policy.c2pa: every hop signs a sidecar C2PA manifest (c2pa-python 0.39 / c2pa-rs 0.92, ES256, run-time test CA set as the only trust anchor): c2pa.actions.v2 (created | opened [+ placed] [+ watermarked]), c2pa.soft-binding {alg org.multiwm.<method>, value base64(payload)} for the embedded mark or, if record-only, the newest detected mark, org.multiwm.hop {hop, parents}, and parent manifests (registry resolutions of detected marks) as URN-referenced ingredients. The manifest never travels with the pixels. Registry (alg, value) -> latest URN; repository URN -> store. At hop 10 verified marks are resolved, the graph walked via parents, each manifest validated against the distributed pixels (assertion.dataHash.mismatch is expected; any other code counts as invalid). agreement = C2PA-recovered hop fraction equals the simulated H_chain.",
             "distortions": "For each condition in distortion_conditions, the hop-10 image of every policy goes once through each edit in distortions.DISTORTIONS (mirroring Cal. B&P 22757.1 minor modifications; blur is extra) and is verified against all embedded marks with the same test. H_chain denominator = hops. any_alive = at least one embedded mark verified. latest_by_method pooled over policies.",
             "quality": "Fixed solo CalibrationSet strengths (42 +/-0.3 dB), same as the five-method cycle. Clip/round uint8 after every insertion.",
             "ci": "Bootstrap 1000 image resamples (stream 901) for means and paired final-hop differences; Wilson 95% for rates. No multiplicity correction.",
@@ -283,5 +337,7 @@ def run_fair_policy(config: Config, paths: list[Path], execution: tuple[str, dic
     headline = [p for p in finals_summary["distortion_paired"] if p["b"] in ("same", "detect_chain")]
     results_head = {k: results[k] for k in ("methods", "paired_final", "timings")}
     results_head["distortion_paired_vs_same_detect_chain"] = headline
+    results_head["c2pa"] = [{k: c[k] for k in ("condition", "policy", "h_chain_c2pa", "agreement", "invalid_manifest_rate")}
+                            for c in c2pa_table]
     print("RESULT_JSON " + json.dumps(results_head,
                                       separators=(",", ":"), allow_nan=False), flush=True)
