@@ -10,7 +10,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from fair_policy import aggregate, run_fair_policy
+from distortions import DISTORTIONS, apply_distortion
+from fair_policy import aggregate, aggregate_finals, run_fair_policy
 from fair_quality import Calibration, QualityTrial
 from fair_repeat import RepeatMethod
 from policy_eval import CONDITIONS, POLICIES, choose, preferences, run_policy
@@ -52,7 +53,7 @@ def grey() -> Image.Image:
 
 
 def run(policy: str, prefs: list[int], cap: int = 3, image: int = 0):
-    return run_policy(policy, "clean", grey(), image, methods(), prefs, (0, image), cap, 85)
+    return run_policy(policy, "clean", grey(), image, methods(), prefs, (0, image), cap, 85)[0]
 
 
 def test_same_method_overwrites_and_naive_chain_is_lost() -> None:
@@ -100,7 +101,7 @@ def test_jpeg_condition_runs_and_aggregate_pairs_policies() -> None:
     for image in range(2):
         for condition in CONDITIONS:
             for policy in POLICIES:
-                rows += run_policy(policy, condition, grey(), image, methods(), prefs, (0, image), 3, 85)
+                rows += run_policy(policy, condition, grey(), image, methods(), prefs, (0, image), 3, 85)[0]
     summary = aggregate(rows, 0, 3)
     assert len(summary["curves"]) == len(CONDITIONS) * len(POLICIES) * 3
     assert {p["b"] for p in summary["paired_final"]} == {"naive", "cyclic", "detect_chain", "same"}
@@ -123,13 +124,17 @@ def test_runner_writes_outputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     for path in paths:
         grey().save(path)
     config = Config(scenario=Scenario.FAIR_POLICY, n_images=6, image_dir=tmp_path,
-                    fair=FairSettings(calibration_images=1), fair_policy=PolicySettings(images=5, hops=3),
+                    fair=FairSettings(calibration_images=1), fair_policy=PolicySettings(images=5, hops=3, conditions=("clean", "platform"),
+                                                                               distortion_conditions=("clean",)),
                     output_dir=tmp_path / "outputs")
     run_fair_policy(config, paths, ("cpu", {}))
     out = capsys.readouterr().out.splitlines()
     result = json.loads((config.output_dir / "results.json").read_text())
     assert out[-1].startswith("RESULT_JSON ")
-    assert all((config.output_dir / f).is_file() for f in ("policy_curves.png", "summary.md", "per_hop.jsonl"))
+    assert all((config.output_dir / f).is_file() for f in (
+        "policy_curves.png", "summary.md", "per_hop.jsonl", "per_distortion.jsonl", "distortion_hchain_clean.png"))
+    assert {c["condition"] for c in result["curves"]} == {"clean", "platform"}
+    assert len(result["distortion_table"]) == len(DISTORTIONS) * len(POLICIES)
     assert len(result["policy_filenames"]) == 5
 
 
@@ -138,3 +143,40 @@ def test_config_requires_enough_images() -> None:
         Config(scenario=Scenario.FAIR_POLICY, n_images=281, image_dir=Path("."))
     with pytest.raises(ValueError):
         PolicySettings(images=7)
+    with pytest.raises(ValueError, match="subset"):
+        PolicySettings(conditions=("clean",), distortion_conditions=("jpeg85",))
+
+
+def test_every_distortion_keeps_geometry_and_none_is_identity() -> None:
+    rng = np.random.default_rng(0)
+    image = Image.fromarray(rng.integers(0, 256, (512, 512, 3), dtype=np.uint8))
+    for name in DISTORTIONS:
+        out = apply_distortion(image, name)
+        assert out.size == (512, 512) and out.mode == "RGB", name
+    assert np.array_equal(np.array(apply_distortion(image, "none")), np.array(image))
+    with pytest.raises(ValueError):
+        apply_distortion(image, "rotate")
+
+
+def test_final_distortions_reuse_chain_and_aggregate() -> None:
+    prefs = [2, 2, 0, 1]
+    finals = []
+    for policy in POLICIES:
+        _, f = run_policy(policy, "clean", grey(), 0, methods(), prefs, (0, 0), 3, 85,
+                          distortions=("none", "jpeg_q50"))
+        finals += f
+    by = {(f.policy, f.distortion): f for f in finals}
+    # Unedited final reading equals the hop-4 reading.
+    assert by[("multiwm", "none")].h_chain == pytest.approx(1.0) and by[("multiwm", "none")].any_alive
+    assert by[("same", "none")].h_chain == pytest.approx(0.25)
+    # Slot codec reads pixel parity: JPEG scrambles every slot, so nothing survives.
+    assert not any(by[(p, "jpeg_q50")].any_alive for p in POLICIES)
+    summary = aggregate_finals(finals, 0)
+    assert len(summary["distortion_table"]) == 2 * len(POLICIES)
+    assert {p["b"] for p in summary["distortion_paired"]} == {"naive", "cyclic", "detect_chain", "same"}
+    assert {s["method"] for s in summary["method_survival"]} == {"trustmark", "videoseal", "hidden", "mbrs"}
+
+
+def test_platform_condition_runs() -> None:
+    rows, _ = run_policy("multiwm", "platform", grey(), 0, methods(), [0, 1], (0, 0), 3, 85, 0.75)
+    assert [r.condition for r in rows] == ["platform", "platform"]

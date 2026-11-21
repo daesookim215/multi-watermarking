@@ -79,6 +79,16 @@ class PolicySettings(BaseModel):
     hops: int = Field(default=10, ge=1, le=20)
     depth_cap: int = Field(default=3, ge=1, le=5)
     hop_jpeg_quality: int = Field(default=85, ge=1, le=100)
+    conditions: tuple[Literal["clean", "jpeg85", "platform"], ...] = ("clean", "jpeg85")
+    platform_resize: float = Field(default=0.75, gt=0, le=1)
+    # Per-hop conditions whose final image also goes through the minor-modification set.
+    distortion_conditions: tuple[Literal["clean", "jpeg85", "platform"], ...] = ()
+
+    @model_validator(mode="after")
+    def distortions_on_run_conditions(self) -> "PolicySettings":
+        if not self.conditions or not set(self.distortion_conditions) <= set(self.conditions):
+            raise PydanticCustomError("policy_conditions", "distortion_conditions must be a subset of non-empty conditions")
+        return self
 
 
 class Config(BaseModel):

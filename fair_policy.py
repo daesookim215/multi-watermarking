@@ -13,7 +13,8 @@ from errors import ExperimentError
 from fair_quality import CalibrationSet
 from fair_repeat import RepeatMethod
 from fair_stats import bootstrap_mean, wilson
-from policy_eval import CONDITIONS, POLICIES, HopRecord, PolicyEvaluation
+from distortions import CATEGORY, DISTORTIONS
+from policy_eval import POLICIES, FinalRecord, HopRecord, PolicyEvaluation
 from settings import Config
 
 if TYPE_CHECKING:
@@ -80,8 +81,9 @@ def aggregate(rows: list[HopRecord], seed: int, hops: int) -> dict[str, object]:
         })
     final = {(r.condition, r.policy, r.image): r for r in rows if r.hop == hops}
     images = sorted({r.image for r in rows})
+    conditions = sorted({r.condition for r in rows})
     paired = []
-    for condition in CONDITIONS:
+    for condition in conditions:
         for a, b in COMPARISONS:
             for metric in ("h_chain", "h_wm", "psnr"):
                 diffs = []
@@ -95,14 +97,100 @@ def aggregate(rows: list[HopRecord], seed: int, hops: int) -> dict[str, object]:
     return {"curves": curves, "paired_final": paired}
 
 
-def write_policy_outputs(output: Path, summary: dict[str, object], hops: int) -> None:
+def aggregate_finals(finals: list[FinalRecord], seed: int) -> dict[str, object]:
+    """Per (condition, distortion, policy) recovery after one ordinary edit of the final image,
+    per-method survival of the latest mark, and paired multiwm differences on H_chain."""
+    if not finals:
+        return {"distortion_table": [], "distortion_paired": [], "method_survival": []}
+    cells: dict[tuple[str, str, str], list[FinalRecord]] = defaultdict(list)
+    for row in finals:
+        cells[(row.condition, row.distortion, row.policy)].append(row)
+    table = []
+    for (condition, distortion, policy), group in sorted(cells.items()):
+        table.append({
+            "condition": condition, "distortion": distortion, "category": CATEGORY[distortion],
+            "policy": policy, "n": len(group),
+            "h_chain": _mean([r.h_chain for r in group], seed),
+            "h_wm": _mean([r.h_wm for r in group], seed),
+            "any_alive": _rate([r.any_alive for r in group]),
+            "latest_all": _rate([r.latest_all for r in group]),
+            "marks": sum(r.marks for r in group) / len(group),
+        })
+    survival: dict[tuple[str, str, str], list[bool]] = defaultdict(list)
+    for row in finals:
+        for method, ok in row.latest_by_method.items():
+            survival[(row.condition, row.distortion, method)].append(ok)
+    method_survival = [{"condition": c, "distortion": d, "method": m, **_rate(flags)}
+                       for (c, d, m), flags in sorted(survival.items())]
+    index = {(r.condition, r.distortion, r.policy, r.image): r for r in finals}
+    paired = []
+    for condition, distortion in sorted({(r.condition, r.distortion) for r in finals}):
+        images = sorted({r.image for r in finals if r.condition == condition and r.distortion == distortion})
+        for a, b in COMPARISONS:
+            diffs = [index[(condition, distortion, a, i)].h_chain - index[(condition, distortion, b, i)].h_chain
+                     for i in images]
+            paired.append({"condition": condition, "distortion": distortion, "a": a, "b": b,
+                           "metric": "h_chain", "n": len(diffs), **_mean(diffs, seed)})
+    return {"distortion_table": table, "distortion_paired": paired, "method_survival": method_survival}
+
+
+def write_distortion_outputs(output: Path, finals_summary: dict[str, object]) -> list[str]:
+    table = finals_summary["distortion_table"]
+    if not table:
+        return []
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import numpy as np
+
+    lines = []
+    for condition in sorted({c["condition"] for c in table}):
+        rows = [c for c in table if c["condition"] == condition]
+        names = [d for d in DISTORTIONS if any(c["distortion"] == d for c in rows)]
+        grid = np.array([[next(c["h_chain"]["mean"] for c in rows if c["distortion"] == d and c["policy"] == p)
+                          for d in names] for p in POLICIES])
+        fig, ax = plt.subplots(figsize=(11, 3.4))
+        im = ax.imshow(grid, vmin=0, vmax=1, cmap="viridis", aspect="auto")
+        ax.set_xticks(range(len(names)), names, rotation=45, ha="right", fontsize=8)
+        ax.set_yticks(range(len(POLICIES)), POLICIES, fontsize=8)
+        for y in range(grid.shape[0]):
+            for x in range(grid.shape[1]):
+                ax.text(x, y, f"{grid[y, x]:.2f}", ha="center", va="center", fontsize=6,
+                        color="white" if grid[y, x] < 0.6 else "black")
+        ax.set_title(f"H_chain after one edit of the hop-10 image ({condition})")
+        fig.colorbar(im, ax=ax, fraction=0.02)
+        fig.tight_layout()
+        fig.savefig(output / f"distortion_hchain_{condition}.png", dpi=150)
+        plt.close(fig)
+        lines += ["", f"## Minor modifications on final image ({condition}): H_chain / any_alive", "",
+                  "| distortion | " + " | ".join(POLICIES) + " |", "|---|" + "---|" * len(POLICIES)]
+        for d in names:
+            cells = []
+            for p in POLICIES:
+                c = next(c for c in rows if c["distortion"] == d and c["policy"] == p)
+                cells.append(f"{c['h_chain']['mean']:.3f} / {c['any_alive']['rate']:.2f}")
+            lines.append(f"| {d} | " + " | ".join(cells) + " |")
+        survival = [s for s in finals_summary["method_survival"] if s["condition"] == condition]
+        methods = sorted({s["method"] for s in survival})
+        lines += ["", f"## Latest-mark survival by method ({condition}, pooled over policies)", "",
+                  "| distortion | " + " | ".join(methods) + " |", "|---|" + "---|" * len(methods)]
+        for d in names:
+            vals = [next((f"{s['rate']:.2f}" for s in survival if s["distortion"] == d and s["method"] == m), "n/a")
+                    for m in methods]
+            lines.append(f"| {d} | " + " | ".join(vals) + " |")
+    return lines
+
+
+def write_policy_outputs(output: Path, summary: dict[str, object], hops: int,
+                         extra_lines: list[str] | None = None) -> None:
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     curves = summary["curves"]
-    fig, axes = plt.subplots(2, len(CONDITIONS), figsize=(10, 6.5), sharex=True)
-    for col, condition in enumerate(CONDITIONS):
+    conditions = sorted({c["condition"] for c in curves})
+    fig, axes = plt.subplots(2, len(conditions), figsize=(5 * len(conditions), 6.5), sharex=True, squeeze=False)
+    for col, condition in enumerate(conditions):
         for policy in POLICIES:
             pts = [c for c in curves if c["condition"] == condition and c["policy"] == policy]
             x = [c["hop"] for c in pts]
@@ -131,6 +219,7 @@ def write_policy_outputs(output: Path, summary: dict[str, object], hops: int) ->
     for p in summary["paired_final"]:
         lines.append(f"| {p['condition']} | {p['a']} - {p['b']} | {p['metric']} | {p['mean']:.3f} | "
                      f"[{p['ci95'][0]:.3f}, {p['ci95'][1]:.3f}] |")
+    lines += extra_lines or []
     (output / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines), flush=True)
 
@@ -141,7 +230,9 @@ def run_fair_policy(config: Config, paths: list[Path], execution: tuple[str, dic
     device, provenance = execution
     settings = config.fair_policy
     print(f"STAGE_ESTIMATES calibration=5-20min policies={settings.images} images x {len(POLICIES)} policies "
-          f"x {len(CONDITIONS)} conditions x {settings.hops} hops; unbenchmarked GPU planning range 30-90min",
+          f"x {len(settings.conditions)} conditions x {settings.hops} hops + final distortions on "
+          f"{list(settings.distortion_conditions)}; parent (2 conditions, no distortions) took 31min on FWM-WS, "
+          f"planning range 60-100min",
           flush=True)
     started = perf_counter()
     methods, calibrations = calibrated_methods(config, paths, device)
@@ -149,18 +240,24 @@ def run_fair_policy(config: Config, paths: list[Path], execution: tuple[str, dic
     split = config.fair.calibration_images
     policy_paths = paths[split:split + settings.images]
     evaluation = PolicyEvaluation(config.seed, split, methods, settings.hops, settings.depth_cap,
-                                  settings.hop_jpeg_quality)
+                                  settings.hop_jpeg_quality, tuple(settings.conditions), settings.platform_resize,
+                                  tuple(settings.distortion_conditions))
     print(f"STAGE policies start images={len(policy_paths)}", flush=True)
     started = perf_counter()
-    rows = evaluation.run(policy_paths)
+    rows, finals = evaluation.run(policy_paths)
     timings["policy_seconds"] = perf_counter() - started
     summary = aggregate(rows, config.seed, settings.hops)
+    finals_summary = aggregate_finals(finals, config.seed)
     output = config.output_dir
     output.mkdir(parents=True, exist_ok=True)
     with (output / "per_hop.jsonl").open("w", encoding="utf-8") as handle:
         for row in rows:
             handle.write(json.dumps(asdict(row), allow_nan=False) + "\n")
-    write_policy_outputs(output, summary, settings.hops)
+    if finals:
+        with (output / "per_distortion.jsonl").open("w", encoding="utf-8") as handle:
+            for row in finals:
+                handle.write(json.dumps(asdict(row), allow_nan=False) + "\n")
+    write_policy_outputs(output, summary, settings.hops, write_distortion_outputs(output, finals_summary))
     results = {
         "config": config.model_dump(mode="json"), "versions": provenance,
         "baseline_revision": BASELINE_REVISION,
@@ -169,18 +266,22 @@ def run_fair_policy(config: Config, paths: list[Path], execution: tuple[str, dic
         "methods": [{"name": m.name, "strength": m.strength, "stream": m.stream,
                      "payload_length": m.codec.payload_length, "raw_length": m.codec.raw_length} for m in methods],
         "policy_filenames": [p.name for p in policy_paths],
-        **summary, "timings": timings,
+        **summary, **finals_summary, "timings": timings,
         "conventions": {
             "scenario": "Each hop one party receives the content with metadata stripped, writes a manifest and may embed. Preferred method per hop drawn uniformly from the five (SeedSequence([seed, image, 7000])), identical across policies and conditions (paired).",
             "policies": "same: method = image index mod 5 every hop. naive: preferred, no detection. cyclic: (index + hop - 1) mod 5. multiwm: detect via ID registry, inherit chains of all detected marks, embed preferred only if its method is absent and fewer than depth_cap methods are present, else record-only (newest detected mark re-resolves to the new manifest). detect_chain: detect and inherit like multiwm but always embed preferred (same-method overwrite allowed).",
             "detection": "Known-message verification against the image's own registry IDs: decode each embedded method once per hop, exact binomial p<=1e-3 on complete raw words. The party's detection equals the previous hop's reading. Registry matching against a global ID set would raise false matches; not modelled.",
             "metrics": "H_chain = |union of manifests resolved by verified marks| / hop. H_wm = verified marks / embedded marks. latest_all = latest mark of every embedded method verified. PSNR vs original after hop processing; identical images give null.",
-            "conditions": "clean: no processing. jpeg85: Pillow JPEG quality hop_jpeg_quality, 4:2:0, after every hop including the last (platform re-encode).",
+            "conditions": "clean: no processing. jpeg85: Pillow JPEG quality hop_jpeg_quality, 4:2:0, after every hop including the last (platform re-encode). platform: LANCZOS resize to platform_resize x 512 and back, then the same JPEG, after every hop.",
+            "distortions": "For each condition in distortion_conditions, the hop-10 image of every policy goes once through each edit in distortions.DISTORTIONS (mirroring Cal. B&P 22757.1 minor modifications; blur is extra) and is verified against all embedded marks with the same test. H_chain denominator = hops. any_alive = at least one embedded mark verified. latest_by_method pooled over policies.",
             "quality": "Fixed solo CalibrationSet strengths (42 +/-0.3 dB), same as the five-method cycle. Clip/round uint8 after every insertion.",
             "ci": "Bootstrap 1000 image resamples (stream 901) for means and paired final-hop differences; Wilson 95% for rates. No multiplicity correction.",
         },
     }
     with (output / "results.json").open("w", encoding="utf-8") as handle:
         json.dump(results, handle, indent=2, allow_nan=False)
-    print("RESULT_JSON " + json.dumps({k: results[k] for k in ("methods", "paired_final", "timings")},
+    headline = [p for p in finals_summary["distortion_paired"] if p["b"] in ("same", "detect_chain")]
+    results_head = {k: results[k] for k in ("methods", "paired_final", "timings")}
+    results_head["distortion_paired_vs_same_detect_chain"] = headline
+    print("RESULT_JSON " + json.dumps(results_head,
                                       separators=(",", ":"), allow_nan=False), flush=True)

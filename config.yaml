@@ -30,4 +30,7 @@ fair_policy:
   hops: 10
   depth_cap: 3
   hop_jpeg_quality: 85
+  conditions: [clean, jpeg85, platform] # platform = resize 0.75 down-up + JPEG q85 after every hop.
+  platform_resize: 0.75
+  distortion_conditions: [clean] # Final hop-10 clean image -> minor-modification set (E4a).
 output_dir: outputs/
