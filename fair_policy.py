@@ -1,4 +1,4 @@
-"""Calibrate five methods, then compare naive and multi-watermarking embedding policies."""
+"""Calibrate the configured methods, then compare naive and multi-watermarking embedding policies."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from fair_stats import bootstrap_mean, wilson
 from distortions import CATEGORY, DISTORTIONS
 from c2pa_ledger import C2paContext, C2paRecord, TestPki
 from policy_eval import POLICIES, FinalRecord, HopRecord, PolicyEvaluation
-from settings import Config
+from settings import POLICY_METHODS, Config
 
 if TYPE_CHECKING:
     from runtime import JsonValue
@@ -25,19 +25,36 @@ COMPARISONS = (("multiwm", "naive"), ("multiwm", "cyclic"), ("multiwm", "detect_
 
 
 def calibrated_methods(config: Config, paths: list[Path], device: str) -> tuple[tuple[RepeatMethod, ...], list]:
-    from five_watermarks import BaselineWatermark, DwtDctSvdWatermark
-    from wm import TrustMarkWatermark, VideoSealWatermark
+    def five(name: str):
+        from five_watermarks import BaselineWatermark, DwtDctSvdWatermark
+        return DwtDctSvdWatermark() if name == "dwt_dct_svd" else BaselineWatermark(device, name)
+
+    def invismark():
+        from invismark_codec import InvisMarkWatermark
+        return InvisMarkWatermark(device, config.invismark.repo, config.invismark.checkpoint)
+
+    def trustmark():
+        from wm import TrustMarkWatermark
+        return TrustMarkWatermark(device, config.trustmark)
+
+    def videoseal():
+        from wm import VideoSealWatermark
+        return VideoSealWatermark(device)
 
     calibration_set = CalibrationSet(config, tuple(paths[:config.fair.calibration_images]))
-    factories = (
-        ("trustmark", lambda: TrustMarkWatermark(device, config.trustmark)),
-        ("videoseal", lambda: VideoSealWatermark(device)),
-        ("hidden", lambda: BaselineWatermark(device, "hidden")),
-        ("mbrs", lambda: BaselineWatermark(device, "mbrs")),
-        ("dwt_dct_svd", DwtDctSvdWatermark),
-    )
+    registry = {
+        "trustmark": trustmark,
+        "videoseal": videoseal,
+        "hidden": lambda: five("hidden"),
+        "mbrs": lambda: five("mbrs"),
+        "dwt_dct_svd": lambda: five("dwt_dct_svd"),
+        "invismark": invismark,
+    }
+    # Streams stay tied to the scheme (its position in POLICY_METHODS), so a scheme's
+    # payloads are identical across runs with different method subsets.
+    factories = tuple((name, registry[name], POLICY_METHODS.index(name)) for name in config.fair_policy.methods)
     methods, calibrations = [], []
-    for i, (name, factory) in enumerate(factories):
+    for name, factory, i in factories:
         print(f"Loading/calibrating {name}", flush=True)
         try:
             codec = factory()
@@ -51,6 +68,13 @@ def calibrated_methods(config: Config, paths: list[Path], device: str) -> tuple[
         calibrations.append(calibration)
         methods.append(RepeatMethod(name, codec, calibration.matched.strength, 5100 + i * 1000))
     return tuple(methods), calibrations
+
+
+def _baseline_revision(methods: tuple[str, ...]) -> str | None:
+    if not {"hidden", "mbrs"} & set(methods):
+        return None
+    from five_watermarks import BASELINE_REVISION
+    return BASELINE_REVISION
 
 
 def _mean(values: list[float], seed: int) -> dict[str, object]:
@@ -269,14 +293,12 @@ def write_policy_outputs(output: Path, summary: dict[str, object], hops: int,
 
 
 def run_fair_policy(config: Config, paths: list[Path], execution: tuple[str, dict[str, JsonValue]]) -> None:
-    from five_watermarks import BASELINE_REVISION
-
     device, provenance = execution
     settings = config.fair_policy
     print(f"STAGE_ESTIMATES calibration=5-20min policies={settings.images} images x {len(POLICIES)} policies "
           f"x {len(settings.conditions)} conditions x {settings.hops} hops + final distortions on "
-          f"{list(settings.distortion_conditions)}; parent (2 conditions, no distortions) took 31min on FWM-WS, "
-          f"planning range 60-100min",
+          f"{list(settings.distortion_conditions)}; methods={list(settings.methods)}; E4 (250 images, 3 conditions) "
+          f"took 67min and E5 (50 images, C2PA) 12min on FWM-WS, planning range 45-90min",
           flush=True)
     started = perf_counter()
     methods, calibrations = calibrated_methods(config, paths, device)
@@ -313,7 +335,9 @@ def run_fair_policy(config: Config, paths: list[Path], execution: tuple[str, dic
                          write_distortion_outputs(output, finals_summary) + c2pa_lines(c2pa_table))
     results = {
         "config": config.model_dump(mode="json"), "versions": provenance,
-        "baseline_revision": BASELINE_REVISION,
+        "baseline_revision": _baseline_revision(settings.methods),
+        "invismark": ({"repo": str(config.invismark.repo), "checkpoint": str(config.invismark.checkpoint)}
+                      if "invismark" in settings.methods else None),
         "calibration_filenames": [p.name for p in paths[:split]],
         "calibration": [asdict(c) for c in calibrations],
         "methods": [{"name": m.name, "strength": m.strength, "stream": m.stream,
@@ -321,14 +345,14 @@ def run_fair_policy(config: Config, paths: list[Path], execution: tuple[str, dic
         "policy_filenames": [p.name for p in policy_paths],
         **summary, **finals_summary, "c2pa": c2pa_table, "timings": timings,
         "conventions": {
-            "scenario": "Each hop one party receives the content with metadata stripped, writes a manifest and may embed. Preferred method per hop drawn uniformly from the five (SeedSequence([seed, image, 7000])), identical across policies and conditions (paired).",
-            "policies": "same: method = image index mod 5 every hop. naive: preferred, no detection. cyclic: (index + hop - 1) mod 5. multiwm: detect via ID registry, inherit chains of all detected marks, embed preferred only if its method is absent and fewer than depth_cap methods are present, else record-only (newest detected mark re-resolves to the new manifest). detect_chain: detect and inherit like multiwm but always embed preferred (same-method overwrite allowed).",
+            "scenario": "Each hop one party receives the content with metadata stripped, writes a manifest and may embed. Preferred method per hop drawn uniformly from the configured methods (SeedSequence([seed, image, 7000])), identical across policies and conditions (paired).",
+            "policies": "same: method = image index mod n every hop. naive: preferred, no detection. cyclic: (index + hop - 1) mod n. multiwm: detect via ID registry, inherit chains of all detected marks, embed preferred only if its method is absent and fewer than depth_cap methods are present, else record-only (newest detected mark re-resolves to the new manifest). detect_chain: detect and inherit like multiwm but always embed preferred (same-method overwrite allowed).",
             "detection": "Known-message verification against the image's own registry IDs: decode each embedded method once per hop, exact binomial p<=1e-3 on complete raw words. The party's detection equals the previous hop's reading. Registry matching against a global ID set would raise false matches; not modelled.",
             "metrics": "H_chain = |union of manifests resolved by verified marks| / hop. H_wm = verified marks / embedded marks. latest_all = latest mark of every embedded method verified. PSNR vs original after hop processing; identical images give null.",
             "conditions": "clean: no processing. jpeg85: Pillow JPEG quality hop_jpeg_quality, 4:2:0, after every hop including the last (platform re-encode). platform: LANCZOS resize to platform_resize x 512 and back, then the same JPEG, after every hop.",
             "c2pa": "If fair_policy.c2pa: every hop signs a sidecar C2PA manifest (c2pa-python 0.39 / c2pa-rs 0.92, ES256, run-time test CA set as the only trust anchor): c2pa.actions.v2 (created | opened [+ placed] [+ watermarked]), c2pa.soft-binding {alg org.multiwm.<method>, value base64(payload)} for the embedded mark or, if record-only, the newest detected mark, org.multiwm.hop {hop, parents}, and parent manifests (registry resolutions of detected marks) as URN-referenced ingredients. The manifest never travels with the pixels. Registry (alg, value) -> latest URN; repository URN -> store. At hop 10 verified marks are resolved, the graph walked via parents, each manifest validated against the distributed pixels (assertion.dataHash.mismatch is expected; any other code counts as invalid). agreement = C2PA-recovered hop fraction equals the simulated H_chain.",
             "distortions": "For each condition in distortion_conditions, the hop-10 image of every policy goes once through each edit in distortions.DISTORTIONS (mirroring Cal. B&P 22757.1 minor modifications; blur is extra) and is verified against all embedded marks with the same test. H_chain denominator = hops. any_alive = at least one embedded mark verified. latest_by_method pooled over policies.",
-            "quality": "Fixed solo CalibrationSet strengths (42 +/-0.3 dB), same as the five-method cycle. Clip/round uint8 after every insertion.",
+            "quality": "Fixed solo CalibrationSet strengths (42 +/-0.3 dB), same protocol as the five-method cycle. Clip/round uint8 after every insertion.",
             "ci": "Bootstrap 1000 image resamples (stream 901) for means and paired final-hop differences; Wilson 95% for rates. No multiplicity correction.",
         },
     }

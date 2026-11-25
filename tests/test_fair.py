@@ -148,8 +148,10 @@ def test_failed_ecc_still_scores_every_image_and_exports_controls(tmp_path: Path
 def test_default_config_reserves_calibration_prefix_and_legacy_still_parses() -> None:
     config = load_config(Path("config.yaml"))
     assert config.scenario is Scenario.FAIR_POLICY
-    assert config.n_images - config.fair.calibration_images == config.fair_policy.images == 50
+    assert config.n_images - config.fair.calibration_images == config.fair_policy.images == 150
     assert config.fair_policy.c2pa
+    assert config.fair_policy.methods == ("trustmark", "videoseal", "invismark")
+    assert config.fair_policy.distortion_conditions == ("clean",)
     for scenario in (Scenario.BASELINE, Scenario.CROSS, Scenario.COPY, Scenario.OVERWRITE):
         assert Config(scenario=scenario, n_images=3, image_dir=Path(".")).scenario == scenario
     with pytest.raises(ValueError, match="n_images > calibration_images"):

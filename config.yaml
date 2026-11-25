@@ -1,5 +1,5 @@
 scenario: fair_policy
-n_images: 82 # First 32 calibrate; policies use the next 50 (C2PA end-to-end).
+n_images: 182 # First 32 calibrate; policies use the next 150 (E6, registered schemes only).
 image_dir: /root/data/coco/val2017
 seed: 0
 trustmark:
@@ -26,12 +26,16 @@ fair_five_cycle:
   cycle_images: 500 # Multiple of five, equal rotation assignment.
   pair_images: 100
 fair_policy:
-  images: 50 # Multiple of five (balanced 'same' rotation).
+  images: 150 # Multiple of len(methods) (balanced 'same' rotation).
   hops: 10
   depth_cap: 3
   hop_jpeg_quality: 85
   conditions: [clean, platform] # platform = resize 0.75 down-up + JPEG q85 after every hop.
   platform_resize: 0.75
-  distortion_conditions: [] # E4a done in the parent node.
+  distortion_conditions: [clean] # Minor-modification set on the final image (as in E4).
   c2pa: true # Real signed manifests + soft-binding recovery (E5).
+  methods: [trustmark, videoseal, invismark] # C2PA soft-binding algorithm list entries only.
+invismark:
+  repo: /root/project/InvisMark # official microsoft/InvisMark, commit 8d5ce55
+  checkpoint: /root/project/InvisMark/paper.ckpt
 output_dir: outputs/

@@ -148,6 +148,45 @@ def test_config_requires_enough_images() -> None:
         PolicySettings(images=7)
     with pytest.raises(ValueError, match="subset"):
         PolicySettings(conditions=("clean",), distortion_conditions=("jpeg85",))
+    with pytest.raises(ValueError, match="multiple of len"):
+        PolicySettings(images=50, methods=("trustmark", "videoseal", "invismark"))
+    with pytest.raises(ValueError, match="distinct"):
+        PolicySettings(images=6, methods=("trustmark", "trustmark"))
+    assert PolicySettings(images=150, methods=("trustmark", "videoseal", "invismark")).images == 150
+
+
+def test_runner_uses_only_configured_methods(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    codecs = methods()
+    invis = SlotCodec("invismark", 5 * 256)
+    monkeypatch.setitem(sys.modules, "wm", SimpleNamespace(
+        TrustMarkWatermark=lambda *_: codecs[0].codec, VideoSealWatermark=lambda *_: codecs[1].codec))
+    monkeypatch.setitem(sys.modules, "invismark_codec", SimpleNamespace(InvisMarkWatermark=lambda *_: invis))
+
+    def boom(*_):
+        raise AssertionError("unselected scheme was loaded")
+    monkeypatch.setitem(sys.modules, "five_watermarks", SimpleNamespace(
+        BaselineWatermark=boom, DwtDctSvdWatermark=boom, BASELINE_REVISION="fake"))
+
+    def calibration(self, codec):
+        trial = QualityTrial(1, 42.0, 0)
+        return Calibration(codec.name, trial, trial, 42, 0.3, True, True, "matched", (trial,))
+    monkeypatch.setattr("fair_policy.CalibrationSet.calibrate", calibration)
+    paths = [tmp_path / f"{i:03d}.png" for i in range(4)]
+    for path in paths:
+        grey().save(path)
+    config = Config(scenario=Scenario.FAIR_POLICY, n_images=4, image_dir=tmp_path,
+                    fair=FairSettings(calibration_images=1),
+                    fair_policy=PolicySettings(images=3, hops=4, conditions=("clean",), c2pa=True,
+                                               methods=("trustmark", "videoseal", "invismark")),
+                    output_dir=tmp_path / "outputs")
+    run_fair_policy(config, paths, ("cpu", {}))
+    result = json.loads((config.output_dir / "results.json").read_text())
+    assert [m["name"] for m in result["methods"]] == ["trustmark", "videoseal", "invismark"]
+    assert [m["stream"] for m in result["methods"]] == [5100, 6100, 10100]  # streams tied to the scheme
+    assert result["baseline_revision"] is None and result["invismark"]["checkpoint"].endswith("paper.ckpt")
+    used = {json.loads(line)["method"] for line in (config.output_dir / "per_hop.jsonl").read_text().splitlines()}
+    assert used - {None} <= {"trustmark", "videoseal", "invismark"}
+    assert all(c["agreement"]["rate"] == 1.0 for c in result["c2pa"])
 
 
 def test_every_distortion_keeps_geometry_and_none_is_identity() -> None:

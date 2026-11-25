@@ -18,3 +18,7 @@ invisible-watermark==0.2.0
 c2pa-python==0.39.0
 cryptography==46.0.3
 huggingface_hub==0.36.0
+# InvisMark official code (imported from the checkout named in config.yaml).
+bchlib==2.1.2
+kornia==0.7.3
+kornia_rs==0.1.9

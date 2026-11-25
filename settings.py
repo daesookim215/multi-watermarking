@@ -75,7 +75,7 @@ class FiveCycleSettings(BaseModel):
 
 class PolicySettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    images: int = Field(default=250, ge=5, multiple_of=5)
+    images: int = Field(default=250, ge=3)
     hops: int = Field(default=10, ge=1, le=20)
     depth_cap: int = Field(default=3, ge=1, le=5)
     hop_jpeg_quality: int = Field(default=85, ge=1, le=100)
@@ -85,12 +85,29 @@ class PolicySettings(BaseModel):
     distortion_conditions: tuple[Literal["clean", "jpeg85", "platform"], ...] = ()
     # Sign a real C2PA manifest every hop and recover chains through soft bindings at the last hop.
     c2pa: bool = False
+    # Schemes the parties choose from (E6: only C2PA soft-binding registered schemes).
+    methods: tuple[Literal["trustmark", "videoseal", "hidden", "mbrs", "dwt_dct_svd", "invismark"], ...] = (
+        "trustmark", "videoseal", "hidden", "mbrs", "dwt_dct_svd")
 
     @model_validator(mode="after")
     def distortions_on_run_conditions(self) -> "PolicySettings":
         if not self.conditions or not set(self.distortion_conditions) <= set(self.conditions):
             raise PydanticCustomError("policy_conditions", "distortion_conditions must be a subset of non-empty conditions")
+        if len(self.methods) < 2 or len(set(self.methods)) != len(self.methods):
+            raise PydanticCustomError("policy_methods", "methods must list at least two distinct schemes")
+        if self.images % len(self.methods):
+            raise PydanticCustomError("policy_images", "images must be a multiple of len(methods) (balanced 'same' rotation)")
         return self
+
+
+class InvisMarkSettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    # Official microsoft/InvisMark checkout (commit 8d5ce55) and its paper checkpoint on the GPU host.
+    repo: Path = Path("/root/project/InvisMark")
+    checkpoint: Path = Path("/root/project/InvisMark/paper.ckpt")
+
+
+POLICY_METHODS = ("trustmark", "videoseal", "hidden", "mbrs", "dwt_dct_svd", "invismark")
 
 
 class Config(BaseModel):
@@ -106,6 +123,7 @@ class Config(BaseModel):
     fair_cross_repeat: CrossRepeatSettings = CrossRepeatSettings()
     fair_five_cycle: FiveCycleSettings = FiveCycleSettings()
     fair_policy: PolicySettings = PolicySettings()
+    invismark: InvisMarkSettings = InvisMarkSettings()
     output_dir: Path = Path("outputs")
 
     @model_validator(mode="after")
