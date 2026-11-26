@@ -1,8 +1,8 @@
 """Real C2PA manifests for the embedding-policy simulation.
 
 Every hop signs a sidecar manifest (metadata never travels with the pixels):
-c2pa.actions.v2, a c2pa.soft-binding assertion naming the watermark that links the
-pixels to this manifest, and the parent manifests (those resolved by the marks the
+c2pa.actions.v2, one c2pa.soft-binding assertion per watermark that links the
+pixels to this manifest (every mark the party detected plus the one it embeds), and the parent manifests (those resolved by the marks the
 party detected) as URN-referenced ingredients. A soft-binding registry maps
 (alg, value) -> latest manifest URN, a repository maps URN -> manifest store.
 Recovery: verified marks -> registry -> walk the manifest graph -> validate each.
@@ -24,6 +24,12 @@ DIGITAL_CAPTURE = "http://cv.iptc.org/newscodes/digitalsourcetype/digitalCapture
 # A recovered manifest is read against the redistributed pixels, so the hard binding
 # is expected to fail; anything else is a real validation failure.
 EXPECTED_CODES = frozenset({"assertion.dataHash.mismatch"})
+
+
+def _soft_bindings(manifest: dict | None) -> int:
+    if manifest is None:
+        return 0
+    return sum(a["label"].startswith("c2pa.soft-binding") for a in manifest["assertions"])
 
 
 def binding_alg(method: str) -> str:
@@ -130,7 +136,7 @@ class C2paLedger:
     example: dict | None = None
     record: C2paRecord | None = None
 
-    def _manifest(self, hop: int, binding: tuple[str, str] | None, embedded: bool,
+    def _manifest(self, hop: int, bindings: list[tuple[str, str]], embedded: bool,
                   parents: list[str]) -> dict:
         ingredients = [{"title": f"parent manifest {urn}", "format": "application/c2pa", "instance_id": urn,
                         "label": f"ing{i}", "relationship": "parentOf" if i == 0 else "componentOf"}
@@ -146,19 +152,19 @@ class C2paLedger:
             actions.append({"action": "c2pa.watermarked"})
         assertions = [{"label": "c2pa.actions.v2", "data": {"actions": actions}},
                       {"label": HOP_LABEL, "data": {"hop": hop, "policy": self.policy, "parents": parents}}]
-        if binding is not None:
+        for alg, value in bindings:
             assertions.append({"label": "c2pa.soft-binding",
-                               "data": {"alg": binding[0], "blocks": [{"scope": {}, "value": binding[1]}]}})
-        return {"claim_generator_info": [{"name": "multiwm-e5", "version": "0.1"}],
+                               "data": {"alg": alg, "blocks": [{"scope": {}, "value": value}]}})
+        return {"claim_generator_info": [{"name": "multiwm", "version": "0.2"}],
                 "title": f"{self.policy} image {self.image} hop {hop}",
                 "ingredients": ingredients, "assertions": assertions}
 
-    def sign(self, hop: int, asset: Image.Image, binding: tuple[str, str] | None, embedded: bool,
+    def sign(self, hop: int, asset: Image.Image, bindings: list[tuple[str, str]], embedded: bool,
              parent_hops: list[int]) -> str:
-        """Sign hop's manifest; point the binding's registry entry at it. Returns the URN."""
+        """Sign hop's manifest; point every binding's registry entry at it. Returns the URN."""
         started = perf_counter()
         parents = [self.hop_urn[h] for h in parent_hops]
-        builder = self.ctx.c2pa.Builder(self._manifest(hop, binding, embedded, parents), self.ctx.context)
+        builder = self.ctx.c2pa.Builder(self._manifest(hop, bindings, embedded, parents), self.ctx.context)
         out = io.BytesIO()
         store = builder.sign(self.ctx.signer, "image/png", io.BytesIO(png_bytes(asset)), out)
         builder.close()
@@ -167,7 +173,7 @@ class C2paLedger:
         reader.close()
         self.repository[urn] = bytes(store)
         self.hop_urn[hop] = urn
-        if binding is not None:
+        for binding in bindings:
             self.registry[binding] = urn
         self.sign_seconds += perf_counter() - started
         return urn
@@ -198,8 +204,8 @@ class C2paLedger:
             data = next(a["data"] for a in manifest["assertions"] if a["label"] == HOP_LABEL)
             recovered.add(data["hop"])
             stack.extend(data["parents"])
-            if self.example is None and self.policy == "multiwm" and len(data["parents"]) >= 1:
-                self.example = manifest
+            if self.policy == "multiwm" and data["parents"] and _soft_bindings(manifest) > _soft_bindings(self.example):
+                self.example = manifest  # prefer a manifest carrying several soft bindings
         h_c2pa = len(recovered) / hops
         sizes = [len(s) for s in self.repository.values()]
         self.record = C2paRecord(self.policy, self.condition, self.image, hops, len(verified_bindings), len(roots),

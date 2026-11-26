@@ -152,19 +152,20 @@ def run_policy(policy: str, condition: str, original: Image.Image, image: int,
         method = choose(policy, hop, image, preferred, present, methods, depth_cap)
         parent_hops = sorted({m.resolves_to for m in detected}, reverse=True) if policy in DETECTING else []
         if method is None:
-            newest = max(detected, key=lambda mark: mark.event)
-            newest.resolves_to = hop
             action = "record_only"
-            bound = newest
         else:
             reference = method.reference(seed_key, hop)
             current = to_image(to_array(method.codec.embed(current, reference.payload, method.strength)))
             marks.append(Mark(method.name, reference, hop, hop))
             action = "embed"
-            bound = marks[-1]
+        # The manifest is bound to every mark the party knows is in the published pixels: each
+        # detected mark plus the one it embeds. Any single surviving mark then reaches this hop.
+        bound = (list(detected) if policy in DETECTING else []) + ([marks[-1]] if method is not None else [])
+        for mark in bound:
+            mark.resolves_to = hop
         if ledger is not None:
             # The party publishes (pixels, sidecar manifest); distribution then strips the manifest.
-            ledger.sign(hop, current, (binding_alg(bound.method), binding_value(bound.reference.payload)),
+            ledger.sign(hop, current, [(binding_alg(m.method), binding_value(m.reference.payload)) for m in bound],
                         method is not None, parent_hops)
         current = hop_process(current, condition, jpeg_quality, resize)
         reading = read(current, marks, manifests, by_name, hop)

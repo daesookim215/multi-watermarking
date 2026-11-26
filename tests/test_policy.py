@@ -238,7 +238,33 @@ def test_c2pa_chain_matches_simulation_for_every_policy() -> None:
             assert record.invalid_manifests == 0
             assert set(record.codes) <= {"assertion.dataHash.mismatch"}
             assert len(ledger.repository) == len(prefs)  # one signed manifest per hop
-    # Record-only hops re-point the newest mark's soft binding to their own manifest.
+    # Every detected mark's soft binding is re-pointed to the newest manifest, embed or record-only.
     ledger = C2paLedger(ctx, "multiwm", "clean", 0)
     run_policy("multiwm", "clean", grey(), 0, methods(), [2, 2], (0, 0), 3, 85, ledger=ledger)
     assert list(ledger.registry.values()) == [ledger.hop_urn[2]]
+    ledger = C2paLedger(ctx, "multiwm", "clean", 0)
+    run_policy("multiwm", "clean", grey(), 0, methods(), [0, 1, 0], (0, 0), 3, 85, ledger=ledger)
+    assert len(ledger.registry) == 2 and set(ledger.registry.values()) == {ledger.hop_urn[3]}
+    assert ledger.example is not None and sum(
+        a["label"].startswith("c2pa.soft-binding") for a in ledger.example["assertions"]) == 2
+    # Non-detecting parties only bind their own mark.
+    ledger = C2paLedger(ctx, "naive", "clean", 0)
+    run_policy("naive", "clean", grey(), 0, methods(), [0, 1], (0, 0), 3, 85, ledger=ledger)
+    assert sorted(ledger.registry.values()) == sorted([ledger.hop_urn[1], ledger.hop_urn[2]])
+
+
+def test_losing_the_newest_mark_keeps_record_only_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Hops: embed m0, embed m1, record-only, record-only. Every ID must reach hop 4's manifest,
+    # so erasing the newest mark alone no longer drops the record-only hops.
+    import policy_eval
+    seen = {}
+    original = policy_eval.read
+    def spy(image, marks, manifests, by_name, hop):
+        seen["marks"], seen["manifests"] = marks, manifests
+        return original(image, marks, manifests, by_name, hop)
+    monkeypatch.setattr(policy_eval, "read", spy)
+    rows, _ = run_policy("multiwm", "clean", grey(), 0, methods(), [0, 1, 0, 1], (0, 0), 3, 85)
+    assert [r.action for r in rows] == ["embed", "embed", "record_only", "record_only"]
+    assert [m.resolves_to for m in seen["marks"]] == [4, 4]
+    oldest_only = seen["manifests"][seen["marks"][0].resolves_to]
+    assert oldest_only == frozenset({1, 2, 3, 4})
