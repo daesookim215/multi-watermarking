@@ -88,6 +88,10 @@ class PolicySettings(BaseModel):
     # Schemes the parties choose from (E6: only C2PA soft-binding registered schemes).
     methods: tuple[Literal["trustmark", "videoseal", "hidden", "mbrs", "dwt_dct_svd", "invismark"], ...] = (
         "trustmark", "videoseal", "hidden", "mbrs", "dwt_dct_svd")
+    # E8: known-message FPR on images after the policy images; fpr_only skips the policy stage.
+    fpr_images: int = Field(default=0, ge=0)
+    fpr_references: int = Field(default=20, ge=1, le=100)
+    fpr_only: bool = False
 
     @model_validator(mode="after")
     def distortions_on_run_conditions(self) -> "PolicySettings":
@@ -129,7 +133,7 @@ class Config(BaseModel):
     @model_validator(mode="after")
     def evaluation_is_nonempty(self) -> "Config":
         if self.scenario is Scenario.FAIR_POLICY:
-            needed = self.fair.calibration_images + self.fair_policy.images
+            needed = self.fair.calibration_images + self.fair_policy.images + self.fair_policy.fpr_images
             if self.n_images < needed:
                 raise PydanticCustomError("policy_split", f"fair_policy requires n_images >= {needed}")
         if self.scenario is Scenario.FAIR_FIVE_CYCLE:

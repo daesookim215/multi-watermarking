@@ -304,6 +304,23 @@ def run_fair_policy(config: Config, paths: list[Path], execution: tuple[str, dic
     methods, calibrations = calibrated_methods(config, paths, device)
     timings = {"calibration_seconds": perf_counter() - started}
     split = config.fair.calibration_images
+    if settings.fpr_images:
+        from policy_fpr import aggregate_fpr, evaluate_fpr, write_fpr_outputs
+        first = split + settings.images
+        fpr_paths = paths[first:first + settings.fpr_images]
+        print(f"STAGE fpr start images={len(fpr_paths)} references={settings.fpr_references}", flush=True)
+        started = perf_counter()
+        fpr_rows = evaluate_fpr(fpr_paths, first, config.seed, methods, tuple(settings.conditions),
+                                settings.fpr_references, settings.hop_jpeg_quality, settings.platform_resize)
+        timings["fpr_seconds"] = perf_counter() - started
+        meta = {"config": config.model_dump(mode="json"), "versions": provenance,
+                "calibration": [asdict(c) for c in calibrations],
+                "methods": [{"name": m.name, "strength": m.strength, "raw_length": m.codec.raw_length} for m in methods],
+                "fpr_filenames": [p.name for p in fpr_paths], "timings": timings,
+                "conventions": {"fpr": "Each detector decodes, once per image and condition, the unmarked original, the original marked by each other scheme alone, and by all other schemes; the bits are scored against fpr_references independent uniform raw words (stream 9500+100*detector+k) with the policy test (exact binomial p<=1e-3; p<=1e-6 also reported). Other schemes embed at their calibrated strengths with messages from stream 9100+index. platform = one resize 0.75 down-up + JPEG q85. Wilson intervals pool references and images, so they are optimistic where references on one image correlate; images_with_false reports the image-level count."}}
+        write_fpr_outputs(config.output_dir, fpr_rows, aggregate_fpr(fpr_rows), meta)
+        if settings.fpr_only:
+            return
     policy_paths = paths[split:split + settings.images]
     evaluation = PolicyEvaluation(config.seed, split, methods, settings.hops, settings.depth_cap,
                                   settings.hop_jpeg_quality, tuple(settings.conditions), settings.platform_resize,

@@ -1,5 +1,5 @@
 scenario: fair_policy
-n_images: 182 # First 32 calibrate; policies use the next 150 (E6, registered schemes only).
+n_images: 1182 # 32 calibrate, next 150 = E6/E7 policy images (skipped), next 1000 = E8 FPR images.
 image_dir: /root/data/coco/val2017
 seed: 0
 trustmark:
@@ -35,6 +35,9 @@ fair_policy:
   distortion_conditions: [clean] # Minor-modification set on the final image (as in E4).
   c2pa: true # Real signed manifests + soft-binding recovery (E5).
   methods: [trustmark, videoseal, invismark] # C2PA soft-binding algorithm list entries only.
+  fpr_images: 1000 # E8: known-message FPR, unmarked and other-scheme-marked images
+  fpr_references: 20
+  fpr_only: true
 invismark:
   repo: /root/project/InvisMark # official microsoft/InvisMark, commit 8d5ce55
   checkpoint: /root/project/InvisMark/paper.ckpt
