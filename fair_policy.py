@@ -304,6 +304,31 @@ def run_fair_policy(config: Config, paths: list[Path], execution: tuple[str, dic
     methods, calibrations = calibrated_methods(config, paths, device)
     timings = {"calibration_seconds": perf_counter() - started}
     split = config.fair.calibration_images
+    if settings.reembed:
+        from policy_reembed import aggregate_reembed, evaluate_cross, evaluate_lookup, evaluate_same, write_reembed_outputs
+        e9_paths = paths[split:split + settings.images]
+        conds = tuple(settings.conditions)
+        args = (settings.hop_jpeg_quality, settings.platform_resize)
+        print(f"STAGE e9 start images={len(e9_paths)} rounds={settings.reembed_rounds} "
+              f"index_sizes={list(settings.lookup_index_sizes)}", flush=True)
+        started = perf_counter()
+        same = evaluate_same(e9_paths, split, config.seed, methods, conds, settings.reembed_rounds,
+                             tuple(settings.reembed_checkpoints), *args)
+        timings["e9_same_seconds"] = perf_counter() - started
+        started = perf_counter()
+        cross = evaluate_cross(e9_paths, split, config.seed, methods, conds, *args)
+        timings["e9_cross_seconds"] = perf_counter() - started
+        started = perf_counter()
+        lookup = evaluate_lookup(e9_paths, split, config.seed, methods, conds, tuple(settings.lookup_index_sizes), *args)
+        timings["e9_lookup_seconds"] = perf_counter() - started
+        meta = {"config": config.model_dump(mode="json"), "versions": provenance,
+                "calibration": [asdict(c) for c in calibrations],
+                "methods": [{"name": m.name, "strength": m.strength, "raw_length": m.codec.raw_length} for m in methods],
+                "filenames": [p.name for p in e9_paths], "timings": timings,
+                "conventions": {"e9": "Known-message test p<=1e-3 on raw bits for same/cross. same: rounds fresh messages (slot 300+r) embedded in sequence, platform re-encodes after every embedding; first/latest tested at checkpoints. cross: every ordered pair, A (slot 400) then B, platform after each embedding. lookup: asset = all schemes embedded in a per-image random order with registered IDs (slot 500); foreign = same with unregistered IDs (slot 600); unmarked = original. Each scheme decodes each query once; best match over an index of the 150 registered raw IDs plus uniform random raw distractors (stream 9900+scheme, nested across sizes); accept if binomial p of the best match passes alpha_1e-3, alpha_1e-6 or bonferroni (1e-3/size). TrustMark distractors are uniform raw words, not BCH codewords."}}
+        write_reembed_outputs(config.output_dir, same, cross, lookup, aggregate_reembed(same, cross, lookup), meta)
+        if settings.reembed_only:
+            return
     if settings.fpr_images:
         from policy_fpr import aggregate_fpr, evaluate_fpr, write_fpr_outputs
         first = split + settings.images

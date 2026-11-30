@@ -92,6 +92,12 @@ class PolicySettings(BaseModel):
     fpr_images: int = Field(default=0, ge=0)
     fpr_references: int = Field(default=20, ge=1, le=100)
     fpr_only: bool = False
+    # E9: same/cross re-embedding robustness and blind repository lookup on the policy images.
+    reembed: bool = False
+    reembed_only: bool = False
+    reembed_rounds: int = Field(default=10, ge=2, le=50)
+    reembed_checkpoints: tuple[int, ...] = (2, 5, 10)
+    lookup_index_sizes: tuple[int, ...] = (1000, 10000, 100000, 1000000)
 
     @model_validator(mode="after")
     def distortions_on_run_conditions(self) -> "PolicySettings":
