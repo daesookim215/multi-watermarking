@@ -1,5 +1,5 @@
 scenario: fair_policy
-n_images: 182 # 32 calibrate, next 150 = E6/E7 policy images (E9 uses them).
+n_images: 282 # 32 calibrate, next 250 = the E4 five-scheme policy images.
 image_dir: /root/data/coco/val2017
 seed: 0
 trustmark:
@@ -26,20 +26,20 @@ fair_five_cycle:
   cycle_images: 500 # Multiple of five, equal rotation assignment.
   pair_images: 100
 fair_policy:
-  images: 150 # Multiple of len(methods) (balanced 'same' rotation).
+  images: 250 # Same 250 images as E4; multiple of len(methods).
   hops: 10
   depth_cap: 3
   hop_jpeg_quality: 85
   conditions: [clean, platform] # platform = resize 0.75 down-up + JPEG q85 after every hop.
   platform_resize: 0.75
   distortion_conditions: [clean] # Minor-modification set on the final image (as in E4).
-  c2pa: true # Real signed manifests + soft-binding recovery (E5).
-  methods: [trustmark, videoseal, invismark] # C2PA soft-binding algorithm list entries only.
+  c2pa: false # E10: bookkeeping only (C2PA agreement already shown in E5-E7).
+  methods: [trustmark, videoseal, hidden, mbrs, dwt_dct_svd] # E10: E4's five-scheme panel, now with bind-all-marks (E7 code).
   fpr_images: 0 # E8 done (run f354b544)
   fpr_references: 20
   fpr_only: false
-  reembed: true # E9: same/cross re-embedding robustness + blind repository lookup
-  reembed_only: true
+  reembed: false # E9 done (run 9902e426)
+  reembed_only: false
   reembed_rounds: 10
   reembed_checkpoints: [2, 5, 10]
   lookup_index_sizes: [1000, 10000, 100000, 1000000]
